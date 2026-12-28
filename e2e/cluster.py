@@ -221,11 +221,11 @@ def succeeds(action, error):
         return False
 
 
-def request(url, body=None, key=""):
+def request(url, body=None, key="", timeout=30):
     """Returns the status and reply. Sends a POST if there is a body."""
     data = json.dumps(body).encode() if body else None
     headers = {"Content-Type": "application/json", "Idempotency-Key": key}
-    with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=30) as response:
+    with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=timeout) as response:
         return response.status, json.load(response)
 
 

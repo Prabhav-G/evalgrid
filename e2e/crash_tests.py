@@ -1,4 +1,4 @@
-"""Causes seven kinds of failure in a real cluster and checks that no task is lost or counted twice.
+"""Causes nine kinds of failure in a real cluster and checks that no task is lost or counted twice.
 
 Each cluster is a throwaway Postgres, two coordinators and four workers, all separate processes.
 Leases last 3 seconds instead of 30, so recovery is quick. One run goes through every scenario once,
@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import uuid
 from pathlib import Path
 
@@ -133,6 +134,35 @@ def database_restart(cluster, rng):
     return f"{len(saved)} results saved before the crash were kept"
 
 
+def database_frozen(cluster, rng):
+    """Freeze Postgres, so that it stops answering but its connections stay open. Then wake it."""
+    job = cluster.submit(range(300))
+    before = cluster.wait_for_results(job, rng.randint(10, 200))
+    docker("pause", cluster.container)
+    try:
+        started = time.monotonic()
+        try:
+            request(f"http://127.0.0.1:{cluster.coordinators[0].http_port}/jobs", timeout=30)
+            status = 200
+        except urllib.error.HTTPError as error:
+            status = error.code
+        waited = time.monotonic() - started
+    finally:
+        docker("unpause", cluster.container)
+    cluster.finish(job)
+    expect(before < 300, "the database froze mid-job")
+    expect(status == 503, f"clients are told to try again, not {status}")
+    return f"told to try again after {waited:.1f} s, then finished"
+
+
+def large_items(cluster, rng):
+    """Items so long that one batch of tasks is larger than gRPC allows by default."""
+    job = cluster.submit_items([{"answer": i, "document": rng.choice("abc") * 990_000} for i in range(40)])
+    cluster.finish(job)
+    expect(set(cluster.attempts(job).values()) == {1}, "every batch arrived the first time")
+    return "40 items of 1 MB each"
+
+
 def bad_input(cluster, rng):
     """Some items always fail and some are malformed. They die, and the rest of the job finishes."""
     items = [{"answer": i} for i in range(100)]
@@ -169,7 +199,8 @@ def duplicate_submission(cluster, rng):
 
 
 SCENARIOS = [
-    worker_crash, worker_frozen, lost_replies, coordinator_crash, database_restart, bad_input, duplicate_submission,
+    worker_crash, worker_frozen, lost_replies, coordinator_crash, database_restart, database_frozen, large_items,
+    bad_input, duplicate_submission,
 ]
 
 
