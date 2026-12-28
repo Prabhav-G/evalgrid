@@ -12,7 +12,7 @@ See [docs/design.md](docs/design.md) for how it works and [docs/RESULTS.md](docs
 - [x] gRPC service and Python worker
 - [x] REST API to submit, check and cancel jobs and fetch results
 - [x] Real models through any OpenAI-style chat server
-- [ ] Crash testing (one worker crash so far, see below)
+- [x] Crash testing: seven kinds of failure, using real processes
 - [ ] Metrics and benchmarks
 - [ ] AWS deployment and dashboard
 
@@ -85,9 +85,9 @@ Workers use the model server at `EVALGRID_MODEL_URL`, which defaults to Ollama o
 
 The coordinator tests start their own Postgres through Testcontainers.
 
-To run a 1,000-task job across four worker processes and kill one partway through:
+To kill workers, a coordinator and the database during real jobs, and check that nothing is lost:
 
 ```bash
 (cd coordinator && ./gradlew bootJar)
-uv run --project worker python e2e/worker_crash.py
+uv run --project worker python e2e/crash_tests.py
 ```

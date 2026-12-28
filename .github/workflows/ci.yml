@@ -42,4 +42,4 @@ jobs:
       - run: ./gradlew bootJar
         working-directory: coordinator
       - run: worker/generate.sh
-      - run: uv run --locked --project worker python e2e/worker_crash.py
+      - run: uv run --locked --project worker python e2e/crash_tests.py --runs 1

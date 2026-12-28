@@ -27,6 +27,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.TransactionSystemException;
 
 /** Calls the service over a real connection. */
 @Import(TestcontainersConfiguration.class)
@@ -108,6 +109,8 @@ class WorkerGrpcServiceTest {
 		var handler = new DatabaseDownHandler();
 
 		assertThat(handler.handleException(new CannotGetJdbcConnectionException("down")).getStatus().getCode())
+			.isEqualTo(Status.Code.UNAVAILABLE);
+		assertThat(handler.handleException(new TransactionSystemException("rollback failed")).getStatus().getCode())
 			.isEqualTo(Status.Code.UNAVAILABLE);
 		assertThat(handler.handleException(new IllegalStateException("bug"))).isNull();
 	}

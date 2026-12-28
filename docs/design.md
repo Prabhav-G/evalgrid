@@ -82,3 +82,19 @@ The gRPC port has no authentication yet, so it only accepts connections from the
 - The unique idempotency key makes repeats safe, even at the same moment: the second insert waits for the first, then returns that job. Using a key again for a different job is refused with a 409 rather than silently ignored.
 - Results are paged by item index rather than by offset, and include unfinished items. Paging through a job that is still running never skips or repeats an item.
 - Like the gRPC port, the HTTP port has no authentication yet and only accepts connections from the same machine by default.
+
+## Crash testing
+
+`e2e/crash_tests.py` runs Postgres, two coordinators and four workers as separate processes and causes each failure at a random moment. After each one, a checker compares every task and result with what was submitted.
+
+| Failure | How it is caused | What must happen |
+|---|---|---|
+| Worker crash | `kill -9` | Its leases expire and other workers redo its tasks |
+| Worker frozen past its lease | `SIGSTOP`, then `SIGCONT` once another worker has started its tasks | Its late results are rejected |
+| Lost replies | A proxy drops 30% of replies after the result is saved | The repeated report is recognised as a duplicate |
+| Coordinator crash | `kill -9` one of two | Workers carry on with the other |
+| Database crash | Postgres is killed and restarted | Work resumes, saved results are kept and workers hold on to unsaved ones |
+| Bad input | Some items always fail, some are malformed | They end as `DEAD` and the rest of the job finishes |
+| Duplicate submission | 12 identical requests at once, to both coordinators | One job, and no task leased twice |
+
+Each scenario also checks that its failure really happened, so a mistimed crash can't pass by accident. The seed repeats the same choices, but not the exact timing.
