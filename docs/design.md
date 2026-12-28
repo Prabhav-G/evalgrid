@@ -50,6 +50,7 @@ A periodic job finalizer closes jobs with no `PENDING` or `RUNNING` tasks. Check
 ## Reporting and recovery
 
 - A worker must send back the attempt number it was given. Completing, failing or extending a lease only works if that attempt still holds the task.
+- Finishing a task and saving its result is one SQL statement, so both happen or neither does. It also needs one database round trip instead of three, which [raised throughput 1.58x](RESULTS.md#throughput-and-one-bottleneck-fixed).
 - Completing twice returns `DUPLICATE`, so a worker can safely retry when a reply is lost. A report from an attempt that lost its lease returns `STALE` and is discarded.
 - An expired lease uses up an attempt, just like a reported failure. Otherwise a task that crashes its worker would be retried forever.
 - Until an expired lease is taken back, its worker can still finish or extend it. Nobody else has the task yet, so this is safe and avoids wasted work.
@@ -83,6 +84,12 @@ The gRPC port has no authentication yet, so it only accepts connections from the
 - If Postgres can't be reached, requests get a 503. With the idempotency key, a client can simply send the job again.
 - Results are paged by item index rather than by offset, and include unfinished items. Paging through a job that is still running never skips or repeats an item.
 - Like the gRPC port, the HTTP port has no authentication yet and only accepts connections from the same machine by default.
+
+## Metrics
+
+- Each coordinator reports its own counts of leases, results, failures and expired leases, so the dashboard adds them up. They are counted after the database commits, so a crash in between can lose a count but never a task.
+- Queue depth is read from the shared database every 5 seconds. Every coordinator reports the same number, so the dashboard takes the maximum. If the database can't be reached, it shows a gap rather than an old number.
+- Workers have no metrics endpoint of their own. They report how long each task took along with its result.
 
 ## Crash testing
 
