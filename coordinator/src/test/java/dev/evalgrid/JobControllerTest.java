@@ -49,8 +49,8 @@ class JobControllerTest {
 	MockMvcTester http;
 
 	@BeforeEach
-	void setUp(@Autowired WebApplicationContext context) {
-		http = MockMvcTester.from(context);
+	void setUp(@Autowired WebApplicationContext context, @Autowired RequestSizeLimit sizeLimit) {
+		http = MockMvcTester.from(context, builder -> builder.addFilters(sizeLimit).build());
 		fixtures = new Fixtures(jdbc);
 		fixtures.clear();
 	}
@@ -140,6 +140,12 @@ class JobControllerTest {
 		String item = "{\"doc\": \"%s\"}".formatted("x".repeat(1_000_000));
 
 		assertThat(submit("k1", "{\"spec\": %s, \"items\": [%s]}".formatted(SPEC, item))).hasStatus(400);
+	}
+
+	@Test
+	void anOversizedRequestIsRefusedBeforeItIsRead() {
+		assertThat(http.post().uri("/jobs").header("Idempotency-Key", "k1").content(new byte[33 * 1024 * 1024]).exchange())
+			.hasStatus(413);
 	}
 
 	@Test
