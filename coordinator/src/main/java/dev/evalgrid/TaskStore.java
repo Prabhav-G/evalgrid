@@ -31,6 +31,10 @@ public class TaskStore {
 			returning t.id, t.job_id, t.attempt, t.payload, j.spec
 			""";
 
+	// Doubles per attempt up to 64 s. The random factor stops tasks that failed together
+	// from all retrying at the same moment.
+	private static final String BACKOFF = "interval '1 second' * power(2, least(attempt, 6)) * (0.5 + random() / 2)";
+
 	private final JdbcClient jdbc;
 
 	public TaskStore(JdbcClient jdbc) {
@@ -77,6 +81,27 @@ public class TaskStore {
 			.query(Boolean.class)
 			.single();
 		return alreadyRecorded ? CompleteOutcome.DUPLICATE : CompleteOutcome.STALE;
+	}
+
+	/** Reports a failed attempt. The task is retried if the error allows it and attempts are left. */
+	public FailOutcome fail(long taskId, int attempt, String error, boolean retryable) {
+		return jdbc.sql("""
+				update tasks
+				set state = case when :retryable and attempt < max_attempts then 'PENDING' else 'DEAD' end,
+				    run_after = now() + %s,
+				    lease_expires_at = null,
+				    last_error = :error
+				where id = :id and attempt = :attempt and state = 'RUNNING'
+				returning state
+				""".formatted(BACKOFF))
+			.param("retryable", retryable)
+			.param("error", error)
+			.param("id", taskId)
+			.param("attempt", attempt)
+			.query(String.class)
+			.optional()
+			.map(state -> state.equals("PENDING") ? FailOutcome.RETRYING : FailOutcome.DEAD)
+			.orElse(FailOutcome.STALE);
 	}
 
 }
