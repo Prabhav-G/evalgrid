@@ -53,6 +53,7 @@ def worker_crash(cluster, rng):
         victim = rng.choice(cluster.workers)
         cluster.kill(victim)
         cluster.workers.remove(victim)
+        time.sleep(0.5)  # a result it sent just before dying may still be on its way to being saved
         orphans = cluster.tasks_held_by(job, victim.name)
         cluster.start_worker()
     cluster.finish(job)
@@ -451,6 +452,8 @@ def main():
 
     def run_once(cluster, seed):
         for scenario in scenarios:
+            if failed.is_set():
+                return
             started = time.monotonic()
             try:
                 note = scenario(cluster, random.Random(f"{seed}-{scenario.__name__}"))
@@ -484,8 +487,14 @@ def main():
     threads = [threading.Thread(target=work, args=(n,)) for n in range(min(args.clusters, args.runs))]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    try:
+        for thread in threads:
+            thread.join()
+    except KeyboardInterrupt:
+        print("stopping after the current scenarios, to clean up", flush=True)
+        failed.set()
+        for thread in threads:
+            thread.join()
     if failed.is_set() or len(passed) != args.runs:
         sys.exit(f"FAILED after {len(passed)} good runs")
     print(f"PASSED {len(passed)} runs, {len(passed) * len(scenarios)} failures caused, "
