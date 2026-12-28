@@ -47,6 +47,16 @@ curl -s localhost:8080/jobs/<id>
 curl -s localhost:8080/jobs/<id>/results
 ```
 
+## Watch it run
+
+This starts Prometheus and Grafana next to the database:
+
+```bash
+docker compose -f deploy/docker-compose.yml --profile metrics up -d --wait
+```
+
+The dashboard at http://localhost:3000 shows throughput, queue depth, call times, retries and database connections. On Linux, start the coordinator with `HTTP_ADDRESS=0.0.0.0` so that Prometheus can reach it from its container, and only on a network you trust.
+
 ## Evaluate a real model
 
 This runs [GSM8K](https://github.com/openai/grade-school-math), a set of grade school math questions, on a small model with [Ollama](https://ollama.com). Start Ollama and download the model:

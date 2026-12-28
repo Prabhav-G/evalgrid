@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: coordinator
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # Coordinators run on the host, outside Docker. A second one on port 8081 is picked up too.
+      - targets: ["host.docker.internal:8080", "host.docker.internal:8081"]
