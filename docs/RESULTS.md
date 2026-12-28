@@ -24,3 +24,23 @@
 ### Reproduce it
 
 Follow "Evaluate a real model" in the [README](../README.md), start four workers with `--slots 2`, leave out `--limit`, and kill one worker partway through.
+
+## 100 crash test runs in a row
+
+27 December 2026. `e2e/crash_tests.py --runs 100 --seed 2000 --clusters 4`, on the same MacBook Air. Each run causes seven kinds of failure in a cluster of two coordinators, four workers and Postgres, all separate processes. [design.md](design.md#crash-testing) describes each one.
+
+| | |
+|---|---|
+| Runs passed in a row | 100 of 100 |
+| Failure scenarios | 700 |
+| Tasks checked | 150,000 |
+| Tasks lost, or with more than one result | 0 |
+
+After every scenario, a checker compared each task and its result with what was submitted.
+
+### How to read this
+
+- **An earlier attempt stopped at run 13.** The test had frozen a worker that was idle at that moment, so there was nothing to check. The test was fixed and the count restarted from zero.
+- **The tests found two bugs, both fixed before this run.** Workers threw away finished results if Postgres died while saving them, and the API returned 500 instead of 503 just after a database crash.
+- **It used a fake model and 3 second leases** instead of the default 30, so that recovery is quick enough to repeat.
+- **Everything ran on one machine.** Network splits between machines and losing the database's disk were not tested.
