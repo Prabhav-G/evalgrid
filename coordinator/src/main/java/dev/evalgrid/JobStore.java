@@ -3,6 +3,7 @@ package dev.evalgrid;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -77,6 +78,35 @@ public class JobStore {
 							rs.getLong("succeeded"), rs.getLong("dead"), rs.getLong("cancelled")),
 					rs.getObject("mean_score", Double.class)))
 			.optional();
+	}
+
+	/** Returns the most recently submitted jobs, newest first. */
+	public List<Job> latest(int limit) {
+		return jdbc.sql("select * from jobs order by created_at desc, id limit :limit")
+			.param("limit", limit)
+			.query((rs, row) -> readJob(rs))
+			.list();
+	}
+
+	/**
+	 * Returns up to {@code limit} items after the given index, in dataset order. Unfinished items
+	 * are included, so paging through a running job never skips any.
+	 */
+	public List<ItemResult> results(UUID jobId, int after, int limit) {
+		return jdbc.sql("""
+				select t.item_index, t.state, t.attempt, t.payload, t.last_error, r.output, r.score, r.latency_ms
+				from tasks t left join results r on r.task_id = t.id
+				where t.job_id = :job and t.item_index > :after
+				order by t.item_index
+				limit :limit
+				""")
+			.param("job", jobId)
+			.param("after", after)
+			.param("limit", limit)
+			.query((rs, row) -> new ItemResult(rs.getInt("item_index"), rs.getString("state"), rs.getInt("attempt"),
+					rs.getString("payload"), rs.getString("output"), rs.getObject("score", Double.class),
+					rs.getObject("latency_ms", Integer.class), rs.getString("last_error")))
+			.list();
 	}
 
 	/**

@@ -1,6 +1,7 @@
 package dev.evalgrid;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import tools.jackson.databind.JsonNode;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -32,6 +34,12 @@ class JobController {
 	}
 
 	record SubmitRequest(JsonNode spec, JsonNode items) {
+	}
+
+	record JobList(List<Job> jobs) {
+	}
+
+	record ResultPage(List<ItemResult> results, Integer nextAfter) {
 	}
 
 	/** Returns 201 for a new job, or 200 if the same job was already submitted with this key. */
@@ -63,6 +71,39 @@ class JobController {
 	@GetMapping("/{id}")
 	JobProgress find(@PathVariable UUID id) {
 		return jobs.progress(id).orElseThrow(() -> notFound(id));
+	}
+
+	@GetMapping
+	JobList list(@RequestParam(defaultValue = "50") int limit) {
+		checkLimit(limit, 200);
+		return new JobList(jobs.latest(limit));
+	}
+
+	/** Safe to repeat. Returns 409 if the job had already completed. */
+	@PostMapping("/{id}/cancel")
+	JobProgress cancel(@PathVariable UUID id) {
+		boolean cancelled = jobs.cancel(id);
+		JobProgress progress = find(id);
+		if (!cancelled && !progress.job().state().equals("CANCELLED")) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, "the job has already completed");
+		}
+		return progress;
+	}
+
+	/** Pages through items in dataset order. Pass {@code nextAfter} back as {@code after} until it is null. */
+	@GetMapping("/{id}/results")
+	ResultPage results(@PathVariable UUID id, @RequestParam(defaultValue = "-1") int after,
+			@RequestParam(defaultValue = "100") int limit) {
+		checkLimit(limit, 1000);
+		List<ItemResult> results = jobs.results(id, after, limit);
+		if (results.isEmpty()) {
+			find(id); // 404 if there is no such job
+		}
+		return new ResultPage(results, results.size() < limit ? null : results.getLast().index());
+	}
+
+	private static void checkLimit(int limit, int max) {
+		require(limit >= 1 && limit <= max, "limit must be between 1 and " + max);
 	}
 
 	/** Checks only the shape. Workers know which models and scorers exist. */

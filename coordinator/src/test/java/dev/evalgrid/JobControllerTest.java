@@ -135,6 +135,59 @@ class JobControllerTest {
 		assertThat(http.get().uri("/jobs/nonsense")).hasStatus(400);
 	}
 
+	@Test
+	void jobsAreListedNewestFirst() {
+		String first = id(submit("k1", JOB));
+		String second = id(submit("k2", JOB));
+
+		assertThat(http.get().uri("/jobs")).hasStatusOk().bodyJson().extractingPath("$.jobs[*].id")
+			.isEqualTo(List.of(second, first));
+		assertThat(http.get().uri("/jobs?limit=1")).bodyJson().extractingPath("$.jobs[*].id")
+			.isEqualTo(List.of(second));
+		assertThat(http.get().uri("/jobs?limit=0")).hasStatus(400);
+	}
+
+	@Test
+	void cancellingCanBeRepeated() {
+		String id = id(submit("k1", JOB));
+
+		for (int i = 0; i < 2; i++) {
+			assertThat(http.post().uri("/jobs/" + id + "/cancel")).hasStatusOk().bodyJson().isLenientlyEqualTo("""
+					{"job": {"state": "CANCELLED"}, "tasks": {"cancelled": 2}}""");
+		}
+	}
+
+	@Test
+	void aCompletedOrUnknownJobCannotBeCancelled(@Autowired JobStore jobs) {
+		String id = id(submit("k1", JOB));
+		for (LeasedTask task : store.lease("w1", 2)) {
+			store.complete(task.id(), 1, new TaskResult("a", 1.0, 5));
+		}
+		jobs.completeFinished();
+
+		assertThat(http.post().uri("/jobs/" + id + "/cancel")).hasStatus(409);
+		assertThat(http.post().uri("/jobs/" + UUID.randomUUID() + "/cancel")).hasStatus(404);
+	}
+
+	@Test
+	void resultsArePagedInDatasetOrder() {
+		String id = id(submit("k1", JOB));
+		submit("k2", JOB);
+		LeasedTask first = store.lease("w1", 1).getFirst();
+		store.complete(first.id(), 1, new TaskResult("a", 1.0, 5));
+		LeasedTask second = store.lease("w1", 1).getFirst();
+		store.fail(second.id(), 1, "bad input", false);
+
+		assertThat(http.get().uri("/jobs/" + id + "/results?limit=1")).bodyJson().isStrictlyEqualTo("""
+				{"results": [{"index": 0, "state": "SUCCEEDED", "attempts": 1, "output": "a", "score": 1.0,
+				  "latencyMs": 5, "lastError": null, "item": {"question": "a", "answer": "a"}}], "nextAfter": 0}""");
+		assertThat(http.get().uri("/jobs/" + id + "/results?after=0")).bodyJson().isStrictlyEqualTo("""
+				{"results": [{"index": 1, "state": "DEAD", "attempts": 1, "output": null, "score": null,
+				  "latencyMs": null, "lastError": "bad input", "item": {"question": "b", "answer": "x"}}],
+				 "nextAfter": null}""");
+		assertThat(http.get().uri("/jobs/" + UUID.randomUUID() + "/results")).hasStatus(404);
+	}
+
 	private MvcTestResult submit(String key, String body) {
 		return http.post().uri("/jobs").header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
 			.content(body).exchange();
