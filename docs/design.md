@@ -71,6 +71,8 @@ A job spec names the model, the prompt template and the scorer. `{name}` in the 
 {"model": {"backend": "fake", "delay_ms": 100}, "prompt": "Q: {question}", "scorer": "exact"}
 ```
 
+The `chat` backend works with any OpenAI-style server. The worker's environment sets the server address and key, never the job. Otherwise anyone who can submit a job could send requests, and the key, to an address of their choice.
+
 The gRPC port has no authentication yet, so it only accepts connections from the same machine by default.
 
 ## Submitting jobs

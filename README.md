@@ -9,9 +9,9 @@ See [docs/design.md](docs/design.md) for how it works.
 - [x] Database schema
 - [x] Task leasing, tested with 32 threads competing for 10,000 tasks
 - [x] Complete, fail, heartbeat, expired-lease recovery, cancel and job finalizer
-- [x] gRPC service and Python worker, with a fake model for testing
+- [x] gRPC service and Python worker
 - [x] REST API to submit, check and cancel jobs and fetch results
-- [ ] Real models
+- [x] Real models through any OpenAI-style chat server
 - [ ] Crash testing (one worker crash so far, see below)
 - [ ] Metrics and benchmarks
 - [ ] AWS deployment and dashboard
@@ -46,6 +46,23 @@ The reply includes the job's id. Use it to see progress and results:
 curl -s localhost:8080/jobs/<id>
 curl -s localhost:8080/jobs/<id>/results
 ```
+
+## Evaluate a real model
+
+This runs [GSM8K](https://github.com/openai/grade-school-math), a set of grade school math questions, on a small model with [Ollama](https://ollama.com). Start Ollama and download the model:
+
+```bash
+OLLAMA_NUM_PARALLEL=4 ollama serve
+ollama pull qwen2.5:1.5b
+```
+
+With the coordinator and at least one worker running, submit the questions:
+
+```bash
+uv run --project worker python examples/gsm8k.py --model qwen2.5:1.5b --limit 100
+```
+
+Workers use the model server at `EVALGRID_MODEL_URL`, which defaults to Ollama on the same machine. Set `EVALGRID_MODEL_KEY` if the server needs a key.
 
 ## API
 
