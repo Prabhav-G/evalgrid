@@ -29,9 +29,10 @@ class Process:
 class Cluster:
     """A throwaway Postgres, coordinators and workers, all separate processes."""
 
-    def __init__(self, logs: Path, coordinators=2, workers=4, slots=4, lease_seconds=3, jar=JAR):
+    def __init__(self, logs: Path, coordinators=2, workers=4, slots=4, lease_seconds=3, jar=JAR, coordinators_in_docker=False):
         self.size = coordinators, workers
         self.slots, self.lease_seconds, self.jar = slots, lease_seconds, jar
+        self.in_docker = coordinators_in_docker
         self.logs = logs
         self.logs.mkdir(parents=True)
         self.container = None
@@ -61,6 +62,8 @@ class Cluster:
         for process in self.workers + self.coordinators:
             process.popen.kill()
             process.popen.wait()
+            if getattr(process, "container", None):
+                docker("rm", "-f", process.container)
         if self.container:
             docker("rm", "-fv", self.container)
 
@@ -71,14 +74,31 @@ class Cluster:
         return Process(name, popen, **details)
 
     def _launch_coordinator(self, http_port, grpc_port):
+        if self.in_docker:
+            return self._launch_coordinator_in_docker(http_port, grpc_port)
         return self._launch("coordinator", ["java", "-Xmx256m", "-XX:+UseSerialGC", "-jar", str(self.jar)], {
             "SERVER_PORT": str(http_port), "GRPC_PORT": str(grpc_port), "LEASE_DURATION": f"{self.lease_seconds}s",
             "DATABASE_URL": f"jdbc:postgresql://127.0.0.1:{self.database_port}/evalgrid",
         }, http_port=http_port, grpc_port=grpc_port)
 
+    def _launch_coordinator_in_docker(self, http_port, grpc_port):
+        """Next to Postgres on Docker's own network, as on a Linux server. Not for tests that kill it."""
+        database = docker("inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", self.container)
+        name = f"evalgrid-coordinator-{uuid.uuid4().hex[:8]}"
+        settings = {"HTTP_ADDRESS": "0.0.0.0", "GRPC_ADDRESS": "0.0.0.0", "LEASE_DURATION": f"{self.lease_seconds}s",
+                    "DATABASE_URL": f"jdbc:postgresql://{database}:5432/evalgrid"}
+        settings |= {key: value for key, value in os.environ.items() if key.startswith("SPRING_")}
+        return self._launch("coordinator", [
+            "docker", "run", "--rm", "--name", name, "-p", f"127.0.0.1:{http_port}:8080",
+            "-p", f"127.0.0.1:{grpc_port}:9090", "-v", f"{Path(self.jar).resolve()}:/coordinator.jar:ro",
+            *(part for key, value in settings.items() for part in ("-e", f"{key}={value}")),
+            "eclipse-temurin:25-jre", "java", "-Xmx256m", "-XX:+UseSerialGC", "-jar", "/coordinator.jar",
+        ], http_port=http_port, grpc_port=grpc_port, container=name)
+
     def _wait_for_coordinator(self, coordinator):
-        until("a coordinator to start", 60, lambda: accepts_connections(coordinator.http_port)
-              and accepts_connections(coordinator.grpc_port))
+        # Asks for a real answer, because Docker accepts connections before the program inside is ready.
+        until("a coordinator to start", 60, lambda: succeeds(
+            lambda: self.get_text(coordinator, "/actuator/health"), OSError) and accepts_connections(coordinator.grpc_port))
 
     def start_coordinator(self, old):
         """Replaces a dead coordinator with a new one on the same ports."""
@@ -112,7 +132,7 @@ class Cluster:
     def sql_do(self, statement):
         """Runs a statement that returns no rows."""
         with psycopg.connect(host="127.0.0.1", port=self.database_port, user="evalgrid", password="evalgrid",
-                             connect_timeout=5) as connection:
+                             connect_timeout=5, autocommit=True) as connection:
             connection.execute(statement)
 
     def wait_for_database(self):

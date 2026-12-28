@@ -2,7 +2,7 @@
 
 The model is fake and always takes the same time, so this measures EvalGrid itself, not a model.
 Each repetition starts a new cluster, warms it up, and measures every worker count in random order.
-Each measurement is a fixed window in the middle of a job that is too large to finish.
+Each measurement is a fixed window in the middle of jobs that are too large to finish.
 
 Build first:  (cd coordinator && ./gradlew bootJar) && worker/generate.sh
 Then run:     uv run --project worker python e2e/benchmark.py --out benchmarks/my-run.json
@@ -32,6 +32,10 @@ def main():
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4, 8, 16])
     parser.add_argument("--slots", type=int, default=64, help="tasks each worker runs at once")
     parser.add_argument("--coordinators", type=int, default=1)
+    parser.add_argument("--coordinator-in-docker", action="store_true", help="run it next to Postgres, to leave out "
+                        "Docker Desktop's slow network between the host and its containers")
+    parser.add_argument("--after-finished-job", action="store_true", help="start with a finished job in the database, "
+                        "so that its statistics say nothing is waiting, instead of an empty database")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seconds", type=float, default=5, help="length of each measurement")
     parser.add_argument("--jar", action="append", metavar="NAME=PATH", help="a coordinator build to test. Repeat it to "
@@ -47,16 +51,18 @@ def main():
     runs = []
     for repeat in range(args.repeats):
         for build in random.sample(list(builds), len(builds)):
-            with Cluster(logs / f"{build}-{repeat}", args.coordinators, 0, args.slots, 30, builds[build]) as cluster:
-                measure(cluster, max(args.workers), 5)  # the first seconds of Java are slow, so throw them away
+            with Cluster(logs / f"{build}-{repeat}", args.coordinators, 0, args.slots, 30, builds[build],
+                         args.coordinator_in_docker) as cluster:
+                measure(cluster, max(args.workers), 5, False)  # the first seconds of Java are slow, so throw them away
                 for workers in random.sample(args.workers, len(args.workers)):
                     run = {"build": build, "repeat": repeat, "workers": workers}
-                    runs.append(run | measure(cluster, workers, args.seconds))
+                    runs.append(run | measure(cluster, workers, args.seconds, args.after_finished_job))
                     print(json.dumps(runs[-1]), flush=True)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         settings = {"slots": args.slots, "coordinators": args.coordinators, "delay_ms": DELAY_MS,
-                    "seconds": args.seconds}
+                    "coordinator_in_docker": args.coordinator_in_docker,
+                    "after_finished_job": args.after_finished_job, "seconds": args.seconds}
         lines = ",\n  ".join(json.dumps(run) for run in runs)
         args.out.write_text(f'{{"settings": {json.dumps(settings)},\n "runs": [\n  {lines}\n]}}\n')
     print(f"\n{'build':>10} {'workers':>7} {'median/s':>9} {'range':>12} {'ideal/s':>8}")
@@ -67,9 +73,13 @@ def main():
                   f"{f'{min(rates):.0f}-{max(rates):.0f}':>12} {workers * args.slots * 1000 / DELAY_MS:>8.0f}")
 
 
-def measure(cluster, workers, seconds):
+def measure(cluster, workers, seconds, after_finished_job):
     cluster.sql_do("truncate jobs, tasks, results")
-    job = cluster.submit(range(TASKS), delay_ms=DELAY_MS)
+    if after_finished_job:
+        cluster.submit(range(TASKS))
+        cluster.sql_do("update tasks set state = 'SUCCEEDED', attempt = 1")
+    cluster.sql_do("vacuum analyze jobs, tasks, results")
+    jobs = [cluster.submit(range(TASKS), delay_ms=DELAY_MS) for _ in range(2)]
     for _ in range(workers):
         cluster.start_worker()
     names = [worker.name for worker in cluster.workers]
@@ -84,7 +94,7 @@ def measure(cluster, workers, seconds):
     for worker in cluster.workers:
         worker.popen.wait()
     cluster.workers.clear()
-    expect(cluster.unfinished(job), "the job was too large to finish during the measurement")
+    expect(cluster.unfinished(jobs[-1]), "the jobs were too large to finish during the measurement")
     expect(not cluster.sql("select 1 from tasks where attempt > 1 limit 1"), "no task was retried")
     time.sleep(0.5)  # calls already sent by the workers may still be running
     return compare(before, after)
@@ -103,16 +113,27 @@ def snapshot(cluster):
             else:
                 continue
             totals[key] = totals.get(key, 0) + float(value)
-    totals["coordinator_cpu"] = cpu_seconds(cluster.coordinators)
+    totals["coordinator_cpu"] = sum(container_cpu_seconds(c.container) for c in cluster.coordinators) \
+        if cluster.in_docker else cpu_seconds(cluster.coordinators)
     totals["worker_cpu"] = cpu_seconds(cluster.workers)
-    usage = docker("exec", cluster.container, "cat", "/sys/fs/cgroup/cpu.stat")
-    totals["postgres_cpu"] = int(re.search(r"usage_usec (\d+)", usage)[1]) / 1e6
+    totals["postgres_cpu"] = container_cpu_seconds(cluster.container)
+    if sys.platform == "darwin":  # Docker Desktop passes network traffic through a program of its own
+        pids = subprocess.run(["pgrep", "-f", "com.docker.backend"], capture_output=True, text=True).stdout.split()
+        totals["docker_network_cpu"] = cpu_seconds_of(pids)
     return totals
 
 
+def container_cpu_seconds(container):
+    usage = docker("exec", container, "cat", "/sys/fs/cgroup/cpu.stat")
+    return int(re.search(r"usage_usec (\d+)", usage)[1]) / 1e6
+
+
 def cpu_seconds(processes):
-    pids = ",".join(str(process.pid) for process in processes)
-    lines = subprocess.run(["ps", "-o", "time=", "-p", pids], capture_output=True, text=True, check=True).stdout.split()
+    return cpu_seconds_of([str(process.pid) for process in processes])
+
+
+def cpu_seconds_of(pids):
+    lines = subprocess.run(["ps", "-o", "time=", "-p", ",".join(pids)], capture_output=True, text=True, check=True).stdout.split()
     total = 0
     for line in lines:  # such as 1:02.34, or 01:02:03 on Linux
         seconds = 0
@@ -136,7 +157,8 @@ def compare(before, after):
         "wait_for_connection_ms": mean_ms("acquire"),
         "connections_busy": round(change["usage_sum"] / seconds, 2),
         "leases_per_second": round(change["LeaseTasks_count"] / seconds, 1),
-        "cores": {name: round(change[f"{name}_cpu"] / seconds, 2) for name in ("coordinator", "postgres", "worker")},
+        "cores": {name: round(change[f"{name}_cpu"] / seconds, 2) for name in ("coordinator", "postgres", "worker", "docker_network")
+                  if f"{name}_cpu" in change},
     }
 
 
