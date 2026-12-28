@@ -1,0 +1,17 @@
+# Local development only. The port is bound to this machine.
+name: evalgrid
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: evalgrid
+      POSTGRES_USER: evalgrid
+      POSTGRES_PASSWORD: evalgrid
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evalgrid"]
+      interval: 2s
+      retries: 15
+volumes:
+  pgdata:
