@@ -15,13 +15,23 @@ public class TaskStore {
 	// FOR UPDATE locks each picked row, so no other transaction can pick it too.
 	// SKIP LOCKED makes concurrent callers move on to other rows instead of waiting.
 	// Picking in a CTE runs the LIMIT exactly once; inside IN (...) some plans repeat it.
+	// Retries go first. They become ready later than everything already queued, so otherwise one
+	// failed task would hold up its job until all of that had run.
 	private static final String LEASE = """
-			with picked as materialized (
+			with retries as materialized (
 			    select id from tasks
-			    where state = 'PENDING' and run_after <= now()
+			    where state = 'PENDING' and attempt > 0 and run_after <= now()
 			    order by run_after, id
 			    limit :n
 			    for update skip locked
+			), fresh as materialized (
+			    select id from tasks
+			    where state = 'PENDING' and attempt = 0 and run_after <= now()
+			    order by run_after, id
+			    limit :n - (select count(*) from retries)
+			    for update skip locked
+			), picked as (
+			    select id from retries union all select id from fresh
 			)
 			update tasks t
 			set state = 'RUNNING',

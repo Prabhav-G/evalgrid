@@ -56,6 +56,26 @@ class FailTaskTest {
 	}
 
 	@Test
+	void aReadyRetryGoesBeforeNewTasks() {
+		fixtures.insertJob(3);
+		LeasedTask failing = store.lease("w1", 1).getFirst();
+		store.fail(failing.id(), failing.attempt(), "timeout", true);
+		jdbc.sql("update tasks set run_after = now() where id = ?").param(failing.id()).update();
+
+		assertThat(store.lease("w1", 1)).extracting(LeasedTask::id).containsExactly(failing.id());
+		assertThat(store.lease("w1", 5)).as("new tasks fill the rest").hasSize(2);
+	}
+
+	@Test
+	void retriesAndNewTasksTogetherStayWithinTheLimit() {
+		fixtures.insertJob(6);
+		store.lease("w1", 2).forEach(task -> store.fail(task.id(), task.attempt(), "timeout", true));
+		jdbc.sql("update tasks set run_after = now()").update();
+
+		assertThat(store.lease("w1", 3)).extracting(LeasedTask::attempt).containsExactlyInAnyOrder(2, 2, 1);
+	}
+
+	@Test
 	void aPermanentFailureIsNotRetried() {
 		fixtures.insertJob(1);
 		LeasedTask task = store.lease("w1", 1).getFirst();
