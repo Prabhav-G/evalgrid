@@ -1,5 +1,9 @@
 package dev.evalgrid;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -13,6 +17,66 @@ public class JobStore {
 
 	public JobStore(JdbcClient jdbc) {
 		this.jdbc = jdbc;
+	}
+
+	/**
+	 * Creates a job with one task per item, or finds the job already created with this key.
+	 *
+	 * @param spec a JSON object
+	 * @param items a JSON array
+	 */
+	@Transactional
+	public Submission submit(String idempotencyKey, String spec, String items) {
+		// If the same key is being inserted right now, this waits for that transaction to end.
+		Optional<UUID> created = jdbc.sql("""
+				insert into jobs (idempotency_key, spec) values (:key, cast(:spec as jsonb))
+				on conflict (idempotency_key) do nothing
+				returning id
+				""").param("key", idempotencyKey).param("spec", spec).query(UUID.class).optional();
+		if (created.isPresent()) {
+			jdbc.sql("""
+					insert into tasks (job_id, item_index, payload)
+					select :job, position - 1, item
+					from jsonb_array_elements(cast(:items as jsonb)) with ordinality as i (item, position)
+					""").param("job", created.get()).param("items", items).update();
+			return new Submission(created.get(), Submission.Outcome.CREATED);
+		}
+		// Comparing as jsonb ignores differences in spacing and key order.
+		return jdbc.sql("""
+				select id, spec = cast(:spec as jsonb) and cast(:items as jsonb) = (
+				    select jsonb_agg(payload order by item_index) from tasks where job_id = jobs.id
+				) as same
+				from jobs where idempotency_key = :key
+				""")
+			.param("key", idempotencyKey)
+			.param("spec", spec)
+			.param("items", items)
+			.query((rs, row) -> new Submission(rs.getObject("id", UUID.class),
+					rs.getBoolean("same") ? Submission.Outcome.REPEATED : Submission.Outcome.KEY_REUSED))
+			.single();
+	}
+
+	public Optional<JobProgress> progress(UUID jobId) {
+		return jdbc.sql("""
+				select j.*, count(t.id) as total,
+				       count(*) filter (where t.state = 'PENDING') as pending,
+				       count(*) filter (where t.state = 'RUNNING') as running,
+				       count(*) filter (where t.state = 'SUCCEEDED') as succeeded,
+				       count(*) filter (where t.state = 'DEAD') as dead,
+				       count(*) filter (where t.state = 'CANCELLED') as cancelled,
+				       avg(r.score) as mean_score
+				from jobs j
+				left join tasks t on t.job_id = j.id
+				left join results r on r.task_id = t.id
+				where j.id = :id
+				group by j.id
+				""")
+			.param("id", jobId)
+			.query((rs, row) -> new JobProgress(readJob(rs),
+					new JobProgress.TaskCounts(rs.getLong("total"), rs.getLong("pending"), rs.getLong("running"),
+							rs.getLong("succeeded"), rs.getLong("dead"), rs.getLong("cancelled")),
+					rs.getObject("mean_score", Double.class)))
+			.optional();
 	}
 
 	/**
@@ -55,6 +119,13 @@ public class JobStore {
 				    where t.job_id = j.id and t.state in ('PENDING', 'RUNNING')
 				)
 				""").update();
+	}
+
+	private static Job readJob(ResultSet rs) throws SQLException {
+		OffsetDateTime finishedAt = rs.getObject("finished_at", OffsetDateTime.class);
+		return new Job(rs.getObject("id", UUID.class), rs.getString("state"),
+				rs.getObject("created_at", OffsetDateTime.class).toInstant(),
+				finishedAt == null ? null : finishedAt.toInstant(), rs.getString("spec"));
 	}
 
 }
