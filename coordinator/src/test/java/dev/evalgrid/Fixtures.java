@@ -26,7 +26,12 @@ record Fixtures(JdbcClient jdbc) {
 
 	/** Makes waiting retries due now, so tests don't sit through the backoff. */
 	void skipBackoff() {
-		jdbc.sql("update tasks set run_after = now() where state = 'PENDING' and run_after > now()").update();
+		jdbc.sql("""
+				update tasks set run_after = now() where id in (
+				    select id from tasks where state = 'PENDING' and run_after > now()
+				    for update skip locked
+				)
+				""").update();
 	}
 
 	void expireLease(long task) {

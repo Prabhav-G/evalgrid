@@ -45,3 +45,13 @@ A periodic job finalizer closes jobs with no `PENDING` or `RUNNING` tasks. Check
 - Rows are picked in a CTE so that `LIMIT` runs exactly once.
 - The concurrency test checks that every attempt is 1. A double lease raises the attempt to 2, so looking for a repeated (task, attempt) pair would miss it.
 - Ordering is approximate. Workers skip rows that others hold.
+
+## Reporting and recovery
+
+- A worker must send back the attempt number it was given. Completing, failing or extending a lease only works if that attempt still holds the task.
+- Completing twice returns `DUPLICATE`, so a worker can safely retry when a reply is lost. A report from an attempt that lost its lease returns `STALE` and is discarded.
+- An expired lease uses up an attempt, just like a reported failure. Otherwise a task that crashes its worker would be retried forever.
+- Until an expired lease is taken back, its worker can still finish or extend it. Nobody else has the task yet, so this is safe and avoids wasted work.
+- Retries wait 2, 4, 8 seconds and so on, up to 64, each randomly shortened by up to half so that tasks that failed together don't all retry at once.
+- Each coordinator checks for expired leases and finished jobs every second. Both checks are safe to run on several coordinators at once.
+- Statements that wait on several task rows lock them in id order, so a heartbeat and a cancellation can't deadlock.

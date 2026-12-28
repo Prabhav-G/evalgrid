@@ -8,7 +8,7 @@ See [docs/design.md](docs/design.md) for how it works.
 
 - [x] Database schema
 - [x] Task leasing, tested with 32 threads competing for 10,000 tasks
-- [ ] Complete, fail, heartbeat, expired-lease recovery, cancel and job finalizer
+- [x] Complete, fail, heartbeat, expired-lease recovery, cancel and job finalizer
 - [ ] gRPC service and Python worker
 - [ ] REST API
 - [ ] Crash testing
