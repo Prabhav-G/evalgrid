@@ -11,17 +11,21 @@ record Fixtures(JdbcClient jdbc) {
 		jdbc.sql("truncate jobs, tasks, results").update();
 	}
 
+	/**
+	 * Adds a job and its tasks in one statement, like a real submission. Otherwise background
+	 * upkeep could see the job before its tasks and complete it.
+	 */
 	UUID insertJob(int tasks) {
-		UUID job = jdbc.sql("insert into jobs (idempotency_key, spec) values (?, '{\"model\": \"fake\"}') returning id")
-			.param(UUID.randomUUID().toString())
-			.query(UUID.class)
-			.single();
-		jdbc.sql("""
-				insert into tasks (job_id, item_index, payload)
-				select :job, i, jsonb_build_object('question', i)
-				from generate_series(0, :count - 1) i
-				""").param("job", job).param("count", tasks).update();
-		return job;
+		return jdbc.sql("""
+				with job as (
+				    insert into jobs (idempotency_key, spec) values (:key, '{"model": "fake"}') returning id
+				), added as (
+				    insert into tasks (job_id, item_index, payload)
+				    select job.id, i, jsonb_build_object('question', i)
+				    from job, generate_series(0, :count - 1) i
+				)
+				select id from job
+				""").param("key", UUID.randomUUID().toString()).param("count", tasks).query(UUID.class).single();
 	}
 
 	/** Moves waiting retries to the front of the queue, so tests don't sit through the backoff. */
