@@ -131,4 +131,26 @@ public class TaskStore {
 		return held.stream().filter(attempt -> !extended.contains(attempt)).toList();
 	}
 
+	/**
+	 * Takes back up to {@code limit} tasks whose lease ran out and returns how many it took.
+	 * Safe to run on every coordinator at once.
+	 */
+	public int reapExpired(int limit) {
+		return jdbc.sql("""
+				with expired as materialized (
+				    select id from tasks
+				    where state = 'RUNNING' and lease_expires_at < now()
+				    order by lease_expires_at
+				    limit :limit
+				    for update skip locked
+				)
+				update tasks t
+				set state = case when attempt < max_attempts then 'PENDING' else 'DEAD' end,
+				    run_after = now() + %s,
+				    lease_expires_at = null,
+				    last_error = 'lease expired'
+				from expired where t.id = expired.id
+				""".formatted(BACKOFF)).param("limit", limit).update();
+	}
+
 }
