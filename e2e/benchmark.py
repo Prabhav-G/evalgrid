@@ -1,0 +1,140 @@
+"""Measures how many tasks per second the coordinator can hand out and record.
+
+The model is fake and always takes the same time, so this measures EvalGrid itself, not a model.
+Each repetition starts a new cluster, warms it up, and measures every worker count in random order.
+Each measurement is a fixed window in the middle of a job that is too large to finish.
+
+Build first:  (cd coordinator && ./gradlew bootJar) && worker/generate.sh
+Then run:     uv run --project worker python e2e/benchmark.py --out benchmarks/my-run.json
+Plug in the laptop and close other programs first.
+"""
+
+import argparse
+import json
+import random
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from cluster import JAR, Cluster, docker, expect, until
+
+DELAY_MS = 100
+SETTLE_SECONDS = 2
+TASKS = 50_000  # the most one job can hold
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4, 8, 16])
+    parser.add_argument("--slots", type=int, default=16, help="tasks each worker runs at once")
+    parser.add_argument("--coordinators", type=int, default=1)
+    parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--seconds", type=float, default=8, help="length of each measurement")
+    parser.add_argument("--label", default="", help="saved with the results, to say what was tested")
+    parser.add_argument("--out", type=Path, help="where to save the raw measurements")
+    args = parser.parse_args()
+    if not JAR.exists():
+        sys.exit(f"{JAR} not found. Build it with ./gradlew bootJar")
+    logs = Path(tempfile.mkdtemp(prefix="evalgrid-benchmark-"))
+    print(f"logs in {logs}", flush=True)
+    runs = []
+    for repeat in range(args.repeats):
+        order = random.sample(args.workers, len(args.workers))
+        with Cluster(logs / f"repeat-{repeat}", args.coordinators, 0, args.slots, lease_seconds=30) as cluster:
+            measure(cluster, max(args.workers), 5)  # the first seconds of Java are slow, so throw them away
+            for workers in order:
+                run = {"repeat": repeat, "workers": workers} | measure(cluster, workers, args.seconds)
+                run["ideal_per_second"] = workers * args.slots * 1000 / DELAY_MS
+                runs.append(run)
+                print(json.dumps(run), flush=True)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        about = {"label": args.label, "slots": args.slots, "coordinators": args.coordinators, "delay_ms": DELAY_MS,
+                 "seconds": args.seconds}
+        args.out.write_text(json.dumps(about | {"runs": runs}, indent=1) + "\n")
+    print(f"\n{'workers':>7} {'median/s':>9} {'range':>12} {'ideal/s':>8}")
+    for workers in sorted(args.workers):
+        rates = [run["per_second"] for run in runs if run["workers"] == workers]
+        print(f"{workers:>7} {statistics.median(rates):>9.0f} {f'{min(rates):.0f}-{max(rates):.0f}':>12} "
+              f"{workers * args.slots * 1000 / DELAY_MS:>8.0f}")
+
+
+def measure(cluster, workers, seconds):
+    cluster.sql_do("truncate jobs, tasks, results")
+    job = cluster.submit(range(TASKS), delay_ms=DELAY_MS)
+    for _ in range(workers):
+        cluster.start_worker()
+    names = [worker.name for worker in cluster.workers]
+    until("every worker to start", 60, lambda: cluster.sql(
+        "select count(distinct worker_id) from tasks where worker_id = any(%s)", names) == [(workers,)])
+    time.sleep(SETTLE_SECONDS)
+    before = snapshot(cluster)
+    time.sleep(seconds)
+    after = snapshot(cluster)
+    for worker in cluster.workers:
+        worker.popen.kill()
+    for worker in cluster.workers:
+        worker.popen.wait()
+    cluster.workers.clear()
+    expect(cluster.unfinished(job), "the job was too large to finish during the measurement")
+    expect(not cluster.sql("select 1 from tasks where attempt > 1 limit 1"), "no task was retried")
+    time.sleep(0.5)  # calls already sent by the workers may still be running
+    return compare(before, after)
+
+
+def snapshot(cluster):
+    """Running totals. Two snapshots give the averages between them."""
+    totals = {"time": time.monotonic(), "tasks": cluster.sql("select count(*) from results")[0][0]}
+    for coordinator in cluster.coordinators:
+        for line in cluster.get_text(coordinator, "/actuator/prometheus").splitlines():
+            name, _, value = line.rpartition(" ")
+            if match := re.match(r'grpc_server_seconds_(sum|count)\{.*rpc_method="(\w+)"', name):
+                key = f"{match[2]}_{match[1]}"
+            elif match := re.match(r"hikaricp_connections_(acquire|usage)_seconds_(sum|count)", name):
+                key = f"{match[1]}_{match[2]}"
+            else:
+                continue
+            totals[key] = totals.get(key, 0) + float(value)
+    totals["coordinator_cpu"] = cpu_seconds(cluster.coordinators)
+    totals["worker_cpu"] = cpu_seconds(cluster.workers)
+    usage = docker("exec", cluster.container, "cat", "/sys/fs/cgroup/cpu.stat")
+    totals["postgres_cpu"] = int(re.search(r"usage_usec (\d+)", usage)[1]) / 1e6
+    return totals
+
+
+def cpu_seconds(processes):
+    pids = ",".join(str(process.pid) for process in processes)
+    lines = subprocess.run(["ps", "-o", "time=", "-p", pids], capture_output=True, text=True, check=True).stdout.split()
+    total = 0
+    for line in lines:  # such as 1:02.34, or 01:02:03 on Linux
+        seconds = 0
+        for part in line.split(":"):
+            seconds = seconds * 60 + float(part)
+        total += seconds
+    return total
+
+
+def compare(before, after):
+    change = {key: after[key] - before.get(key, 0) for key in after}
+    seconds = change["time"]
+
+    def mean_ms(name):
+        return round(1000 * change.get(f"{name}_sum", 0) / max(change.get(f"{name}_count", 0), 1), 2)
+
+    return {
+        "per_second": round(change["tasks"] / seconds, 1),
+        "lease_ms": mean_ms("LeaseTasks"),
+        "complete_ms": mean_ms("CompleteTask"),
+        "wait_for_connection_ms": mean_ms("acquire"),
+        "connections_busy": round(change["usage_sum"] / seconds, 2),
+        "leases_per_second": round(change["LeaseTasks_count"] / seconds, 1),
+        "cores": {name: round(change[f"{name}_cpu"] / seconds, 2) for name in ("coordinator", "postgres", "worker")},
+    }
+
+
+if __name__ == "__main__":
+    main()

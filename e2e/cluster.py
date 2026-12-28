@@ -109,12 +109,23 @@ class Cluster:
                              connect_timeout=5) as connection:
             return connection.execute(query, params).fetchall()
 
+    def sql_do(self, statement):
+        """Runs a statement that returns no rows."""
+        with psycopg.connect(host="127.0.0.1", port=self.database_port, user="evalgrid", password="evalgrid",
+                             connect_timeout=5) as connection:
+            connection.execute(statement)
+
     def wait_for_database(self):
         until("Postgres", 60, lambda: succeeds(lambda: self.sql("select 1"), psycopg.OperationalError))
 
     def get(self, path):
         coordinator = next(c for c in self.coordinators if c.popen.poll() is None)
         return request(f"http://127.0.0.1:{coordinator.http_port}{path}")[1]
+
+    @staticmethod
+    def get_text(coordinator, path):
+        with urllib.request.urlopen(f"http://127.0.0.1:{coordinator.http_port}{path}", timeout=30) as response:
+            return response.read().decode()
 
     @staticmethod
     def job_body(items, delay_ms=100, **model):
