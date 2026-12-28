@@ -164,4 +164,15 @@ public class TaskStore {
 				""".formatted(BACKOFF)).param("limit", limit).update();
 	}
 
+	public QueueDepth depth() {
+		return jdbc.sql("""
+				select count(*) filter (where state = 'PENDING' and run_after <= now()) as ready,
+				       count(*) filter (where state = 'PENDING' and run_after > now()) as waiting,
+				       count(*) filter (where state = 'RUNNING') as running
+				from tasks where state in ('PENDING', 'RUNNING')
+				""")
+			.query((rs, row) -> new QueueDepth(rs.getLong("ready"), rs.getLong("waiting"), rs.getLong("running")))
+			.single();
+	}
+
 }

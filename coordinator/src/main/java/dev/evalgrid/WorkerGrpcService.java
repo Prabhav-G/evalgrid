@@ -1,5 +1,7 @@
 package dev.evalgrid;
 
+import java.util.List;
+
 import dev.evalgrid.proto.CompleteTaskRequest;
 import dev.evalgrid.proto.CompleteTaskResponse;
 import dev.evalgrid.proto.FailTaskRequest;
@@ -28,8 +30,11 @@ class WorkerGrpcService extends WorkerServiceImplBase {
 
 	private final TaskStore store;
 
-	WorkerGrpcService(TaskStore store) {
+	private final TaskMetrics metrics;
+
+	WorkerGrpcService(TaskStore store, TaskMetrics metrics) {
 		this.store = store;
+		this.metrics = metrics;
 	}
 
 	@Override
@@ -38,7 +43,9 @@ class WorkerGrpcService extends WorkerServiceImplBase {
 		require(request.getMaxTasks() >= 1 && request.getMaxTasks() <= MAX_LEASE,
 				"max_tasks must be between 1 and " + MAX_LEASE);
 		var response = LeaseTasksResponse.newBuilder().setLeaseMs((int) store.leaseDuration().toMillis());
-		for (LeasedTask task : store.lease(request.getWorkerId(), request.getMaxTasks())) {
+		List<LeasedTask> tasks = store.lease(request.getWorkerId(), request.getMaxTasks());
+		metrics.recordLeased(tasks.size());
+		for (LeasedTask task : tasks) {
 			response.addTasks(Task.newBuilder()
 				.setRef(TaskRef.newBuilder().setTaskId(task.id()).setAttempt(task.attempt()))
 				.setPayloadJson(task.payload())
@@ -63,6 +70,7 @@ class WorkerGrpcService extends WorkerServiceImplBase {
 		TaskResult result = new TaskResult(storable(request.getOutput()),
 				request.hasScore() ? request.getScore() : null, request.getLatencyMs());
 		CompleteOutcome outcome = store.complete(request.getRef().getTaskId(), request.getRef().getAttempt(), result);
+		metrics.recordCompleted(outcome, request.getLatencyMs());
 		if (outcome == CompleteOutcome.STALE) {
 			log.info("discarded late result for task {} attempt {}", request.getRef().getTaskId(),
 					request.getRef().getAttempt());
@@ -79,6 +87,7 @@ class WorkerGrpcService extends WorkerServiceImplBase {
 		require(request.hasRef(), "ref is required");
 		FailOutcome outcome = store.fail(request.getRef().getTaskId(), request.getRef().getAttempt(),
 				storable(request.getError()), request.getRetryable());
+		metrics.recordFailed(outcome);
 		send(reply, FailTaskResponse.newBuilder().setOutcome(switch (outcome) {
 			case RETRYING -> FailTaskResponse.Outcome.RETRYING;
 			case DEAD -> FailTaskResponse.Outcome.DEAD;

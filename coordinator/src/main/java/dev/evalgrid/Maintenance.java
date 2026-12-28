@@ -17,21 +17,38 @@ class Maintenance {
 
 	private final JobStore jobs;
 
-	Maintenance(TaskStore tasks, JobStore jobs) {
+	private final TaskMetrics metrics;
+
+	Maintenance(TaskStore tasks, JobStore jobs, TaskMetrics metrics) {
 		this.tasks = tasks;
 		this.jobs = jobs;
+		this.metrics = metrics;
 	}
 
 	@Scheduled(fixedDelay = 1000)
 	void reapExpiredLeases() {
-		while (tasks.reapExpired(BATCH) == BATCH) {
-			// A full batch means more may be waiting.
+		int expired;
+		do {
+			expired = tasks.reapExpired(BATCH);
+			metrics.recordExpired(expired);
 		}
+		while (expired == BATCH); // a full batch means more may be waiting
 	}
 
 	@Scheduled(fixedDelay = 1000)
 	void completeFinishedJobs() {
 		jobs.completeFinished();
+	}
+
+	@Scheduled(fixedDelay = 5000)
+	void measureQueue() {
+		QueueDepth depth = null; // stays unknown if the database can't be reached
+		try {
+			depth = tasks.depth();
+		}
+		finally {
+			metrics.setDepth(depth);
+		}
 	}
 
 }
