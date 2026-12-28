@@ -106,14 +106,16 @@ class Cluster:
         self.coordinators[self.coordinators.index(old)] = new
         self._wait_for_coordinator(new)
 
-    def start_worker(self, target=None):
+    def start_worker(self, target=None, slots=None):
         target = target or "ipv4:" + ",".join(f"127.0.0.1:{c.grpc_port}" for c in self.coordinators)
         name = f"worker-{self.started}"
         self.workers.append(self._launch(name, [
-            sys.executable, "-m", "evalgrid_worker", "--id", name, "--slots", str(self.slots), "--coordinator", target]))
+            sys.executable, "-m", "evalgrid_worker", "--id", name, "--slots", str(slots or self.slots), "--coordinator", target]))
 
     def stop_workers(self):
         for worker in self.workers:
+            # Before it says this, a worker has not set up its clean stop yet.
+            until("a worker to start", 30, lambda: self.logged(" using ", worker.name))
             worker.popen.send_signal(signal.SIGTERM)
         codes = {worker.popen.wait(timeout=30) for worker in self.workers}
         self.workers.clear()

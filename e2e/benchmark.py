@@ -20,7 +20,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from cluster import JAR, Cluster, docker, expect, until
+import psycopg
+
+from cluster import JAR, Cluster, docker, expect, succeeds, until
 
 DELAY_MS = 100
 SETTLE_SECONDS = 2
@@ -74,7 +76,9 @@ def main():
 
 
 def measure(cluster, workers, seconds, after_finished_job):
-    cluster.sql_do("truncate jobs, tasks, results")
+    # Calls sent by the last workers just before they were killed may still be running.
+    until("the last calls to end", 60, lambda: succeeds(
+        lambda: cluster.sql_do("truncate jobs, tasks, results"), psycopg.errors.DeadlockDetected))
     if after_finished_job:
         cluster.submit(range(TASKS))
         cluster.sql_do("update tasks set state = 'SUCCEEDED', attempt = 1")

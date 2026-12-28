@@ -156,11 +156,17 @@ def database_frozen(cluster, rng):
 
 
 def large_items(cluster, rng):
-    """Items so long that one batch of tasks is larger than gRPC allows by default."""
-    job = cluster.submit_items([{"answer": i, "document": rng.choice("abc") * 990_000} for i in range(40)])
+    """Give one worker a batch of long items, larger than gRPC accepts in one message by default."""
+    cluster.stop_workers()
+    size = rng.randint(500_000, 900_000)
+    cluster.start_worker(slots=16)
+    job = cluster.submit_items([{"answer": i, "document": "x" * size} for i in range(16)])
     cluster.finish(job)
-    expect(set(cluster.attempts(job).values()) == {1}, "every batch arrived the first time")
-    return "40 items of 1 MB each"
+    cluster.stop_workers()
+    for _ in range(WORKERS):
+        cluster.start_worker()
+    expect(set(cluster.attempts(job).values()) == {1}, "the batch arrived the first time")
+    return f"{16 * size / 1e6:.0f} MB delivered at once"
 
 
 def bad_input(cluster, rng):
