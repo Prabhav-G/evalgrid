@@ -44,6 +44,7 @@ A periodic job finalizer closes jobs with no `PENDING` or `RUNNING` tasks. Check
 - `FOR UPDATE` stops two workers picking the same row. `SKIP LOCKED` only affects speed: without it, workers wait for each other but stay correct.
 - Rows are picked in a CTE so that `LIMIT` runs exactly once.
 - The concurrency test checks that every attempt is 1. A double lease raises the attempt to 2, so looking for a repeated (task, attempt) pair would miss it.
+- Tasks run in the order they became ready, so a retry waits behind everything already queued. In a long queue, one retried task can hold up the end of its job.
 - Ordering is approximate. Workers skip rows that others hold.
 
 ## Reporting and recovery

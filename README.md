@@ -2,7 +2,7 @@
 
 A distributed platform for running LLM evaluation jobs, designed to survive worker and coordinator crashes.
 
-See [docs/design.md](docs/design.md) for how it works.
+See [docs/design.md](docs/design.md) for how it works and [docs/RESULTS.md](docs/RESULTS.md) for measured results.
 
 ## Status
 

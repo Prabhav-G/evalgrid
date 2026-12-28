@@ -22,6 +22,7 @@ def main() -> None:
     if args.slots < 1:
         parser.error("--slots must be at least 1")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # otherwise logs a line for every model call
     asyncio.run(serve(args))
 
 
