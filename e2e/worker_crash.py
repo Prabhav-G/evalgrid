@@ -7,6 +7,7 @@ Build first:  (cd coordinator && ./gradlew bootJar) && worker/generate.sh
 Then run:     uv run --project worker python e2e/worker_crash.py
 """
 
+import json
 import os
 import signal
 import socket
@@ -14,14 +15,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 JAR = ROOT / "coordinator/build/libs/coordinator-0.0.1-SNAPSHOT.jar"
 TASKS = 1000
 WORKERS = 4
-SPEC = """{"model": {"backend": "fake", "delay_ms": 100, "failure_rate": 0.05},
-           "prompt": "{answer}", "scorer": "exact"}"""
+SPEC = {"model": {"backend": "fake", "delay_ms": 100, "failure_rate": 0.05}, "prompt": "{answer}", "scorer": "exact"}
 
 
 def main() -> None:
@@ -48,14 +49,14 @@ def main() -> None:
     try:
         until("Postgres to start", 60, lambda: succeeds(lambda: sql("select 1")))
         database_port = run("docker", "port", container, "5432").rsplit(":", 1)[1]
-        grpc_port = free_port()
-        start("coordinator", "java", "-jar", str(JAR), SERVER_PORT="0", GRPC_PORT=str(grpc_port),
+        http_port, grpc_port = free_port(), free_port()
+        start("coordinator", "java", "-jar", str(JAR), SERVER_PORT=str(http_port), GRPC_PORT=str(grpc_port),
               DATABASE_URL=f"jdbc:postgresql://127.0.0.1:{database_port}/evalgrid")
-        until("the coordinator to start", 60, lambda: accepts_connections(grpc_port))
+        until("the coordinator to start", 60, lambda: accepts_connections(http_port) and accepts_connections(grpc_port))
 
-        job = sql(f"insert into jobs (idempotency_key, spec) values ('e2e', '{SPEC}') returning id")
-        sql(f"""insert into tasks (job_id, item_index, payload)
-                select '{job}', i, jsonb_build_object('answer', i) from generate_series(1, {TASKS}) i""")
+        jobs = f"http://127.0.0.1:{http_port}/jobs"
+        items = [{"answer": i} for i in range(TASKS)]
+        job = jobs + "/" + call(jobs, {"spec": SPEC, "items": items})["job"]["id"]
         started = time.monotonic()
         workers = [
             start(f"worker-{i}", sys.executable, "-m", "evalgrid_worker", "--id", f"worker-{i}",
@@ -69,7 +70,7 @@ def main() -> None:
         orphaned = sql("select id from tasks where state = 'RUNNING' and worker_id = 'worker-0'").split()
         print(f"killed worker-0 with {count('results')} results recorded, leaving {len(orphaned)} tasks unfinished")
 
-        until("the job to finish", 120, lambda: sql("select state from jobs") == "COMPLETED")
+        until("the job to finish", 120, lambda: call(job)["job"]["state"] == "COMPLETED")
         print(f"job finished after {time.monotonic() - started:.0f} s")
 
         for worker in workers[1:]:
@@ -89,6 +90,12 @@ def main() -> None:
         check("the dead worker's tasks were run again", count(
             f"tasks where id in ({','.join(orphaned) or 'null'}) and attempt > 1") == len(orphaned))
         check("the other workers stopped cleanly", exit_codes == [0] * (WORKERS - 1))
+        progress, results = call(job), all_results(job)
+        check("the API reports the same counts", progress["tasks"] == {
+            "total": TASKS, "pending": 0, "running": 0, "succeeded": succeeded, "dead": dead, "cancelled": 0})
+        check("the API returns every item once, in order", [r["index"] for r in results] == list(range(TASKS)))
+        check("each output matches its own item", all(
+            r["output"] == str(r["item"]["answer"]) for r in results if r["state"] == "SUCCEEDED"))
         print("PASSED")
     finally:
         for process in processes:
@@ -102,6 +109,23 @@ def run(*command: str) -> str:
     if result.returncode != 0:
         raise RuntimeError(f"{command[:3]} failed: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def call(url: str, body: dict | None = None) -> dict:
+    """GETs a URL, or POSTs to it if there is a body."""
+    headers = {"Content-Type": "application/json", "Idempotency-Key": "e2e"}
+    data = json.dumps(body).encode() if body else None
+    with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=30) as response:
+        return json.load(response)
+
+
+def all_results(job: str) -> list[dict]:
+    results, after = [], -1
+    while after is not None:
+        page = call(f"{job}/results?after={after}&limit=300")
+        results += page["results"]
+        after = page["nextAfter"]
+    return results
 
 
 def succeeds(action) -> bool:

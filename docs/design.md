@@ -72,3 +72,10 @@ A job spec names the model, the prompt template and the scorer. `{name}` in the 
 ```
 
 The gRPC port has no authentication yet, so it only accepts connections from the same machine by default.
+
+## Submitting jobs
+
+- A job and all its tasks are created in one transaction, so a crash can't leave a job with only some of its tasks.
+- The unique idempotency key makes repeats safe, even at the same moment: the second insert waits for the first, then returns that job. Using a key again for a different job is refused with a 409 rather than silently ignored.
+- Results are paged by item index rather than by offset, and include unfinished items. Paging through a job that is still running never skips or repeats an item.
+- Like the gRPC port, the HTTP port has no authentication yet and only accepts connections from the same machine by default.

@@ -1,0 +1,12 @@
+{
+  "spec": {
+    "model": {"backend": "fake", "delay_ms": 200},
+    "prompt": "{question}",
+    "scorer": "exact"
+  },
+  "items": [
+    {"question": "The fake model repeats its prompt", "answer": "The fake model repeats its prompt"},
+    {"question": "So this item is scored correct", "answer": "So this item is scored correct"},
+    {"question": "And this one is scored wrong", "answer": "something else"}
+  ]
+}
