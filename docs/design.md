@@ -55,3 +55,20 @@ A periodic job finalizer closes jobs with no `PENDING` or `RUNNING` tasks. Check
 - Retries wait 2, 4, 8 seconds and so on, up to 64, each randomly shortened by up to half so that tasks that failed together don't all retry at once.
 - Each coordinator checks for expired leases and finished jobs every second. Both checks are safe to run on several coordinators at once.
 - Statements that wait on several task rows lock them in id order, so a heartbeat and a cancellation can't deadlock.
+
+## Workers
+
+- A worker leases only as many tasks as it has free slots, so a slow worker takes on less.
+- It sends a heartbeat every 10 seconds against a 30 second lease, so two can be missed. The reply lists tasks it no longer owns, and it stops working on them.
+- When the coordinator can't be reached, a worker keeps its finished results and repeats the report until it gets an answer. Every call is safe to repeat.
+- If a result is refused for another reason, such as being too large, the worker reports a failure. Otherwise its heartbeats would keep the task alive forever.
+- On SIGTERM it stops leasing and finishes its current tasks. After 20 seconds it gives back whatever is left, which uses up an attempt.
+- Errors that can't be fixed by trying again, such as an unknown model or a missing prompt field, are reported as permanent.
+
+A job spec names the model, the prompt template and the scorer. `{name}` in the prompt is filled from the dataset item:
+
+```json
+{"model": {"backend": "fake", "delay_ms": 100}, "prompt": "Q: {question}", "scorer": "exact"}
+```
+
+The gRPC port has no authentication yet, so it only accepts connections from the same machine by default.
