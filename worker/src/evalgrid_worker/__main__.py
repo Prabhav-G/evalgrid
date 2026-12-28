@@ -1,0 +1,41 @@
+import argparse
+import asyncio
+import logging
+import os
+import signal
+import socket
+import uuid
+
+import grpc
+
+from evalgrid.v1 import worker_pb2_grpc
+
+from .worker import Worker
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="evalgrid-worker", description="Runs EvalGrid evaluation tasks.")
+    parser.add_argument("--coordinator", default="localhost:9090", help="coordinator address (default: %(default)s)")
+    parser.add_argument("--slots", type=int, default=8, help="tasks to run at once (default: %(default)s)")
+    parser.add_argument("--id", default=f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}")
+    args = parser.parse_args()
+    if args.slots < 1:
+        parser.error("--slots must be at least 1")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    asyncio.run(serve(args))
+
+
+async def serve(args: argparse.Namespace) -> None:
+    # By default gRPC waits up to two minutes between reconnects, far longer than a lease lasts.
+    options = [("grpc.initial_reconnect_backoff_ms", 500), ("grpc.max_reconnect_backoff_ms", 5000)]
+    async with grpc.aio.insecure_channel(args.coordinator, options=options) as channel:
+        worker = Worker(worker_pb2_grpc.WorkerServiceStub(channel), args.id, args.slots)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, worker.stop)
+        logging.info("worker %s using %s with %d slots", args.id, args.coordinator, args.slots)
+        await worker.run()
+        logging.info("worker %s stopped", args.id)
+
+
+if __name__ == "__main__":
+    main()
