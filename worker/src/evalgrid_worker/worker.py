@@ -28,6 +28,7 @@ class Worker:
         self._poll_every = poll_every
         self._grace = grace
         self._stopping = asyncio.Event()
+        self._leased = asyncio.Event()  # set once the coordinator has said how long leases last
         # Keyed by (task id, attempt), as one worker can be given a newer attempt at a task
         # while it is still running an older one.
         self._running: dict[tuple[int, int], asyncio.Task] = {}
@@ -61,6 +62,7 @@ class Worker:
             return False
         if reply.lease_ms:
             self._heartbeat_every = reply.lease_ms / 1000 / HEARTBEATS_PER_LEASE
+        self._leased.set()
         for task in reply.tasks:
             key = (task.ref.task_id, task.ref.attempt)
             running = asyncio.create_task(self._process(task))
@@ -108,6 +110,7 @@ class Worker:
             delay = min(delay * 2, 5)
 
     async def _heartbeat_forever(self) -> None:
+        await self._leased.wait()
         while True:
             await asyncio.sleep(self._heartbeat_every)
             if not self._running:

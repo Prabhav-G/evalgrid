@@ -132,11 +132,8 @@ async def test_heartbeats_three_times_per_lease():
     coordinator = FakeCoordinator()
     coordinator.lease_ms = 150
     coordinator.add(delay_ms=60_000)
-    async with running_worker(coordinator, heartbeat_every=0.3, grace=0):
-        await until(lambda: coordinator.leased)
-        await asyncio.sleep(0.8)
-
-        assert len(coordinator.heartbeats) >= 5  # only 2 at the original interval
+    async with running_worker(coordinator, heartbeat_every=10, grace=0):
+        await until(lambda: len(coordinator.heartbeats) >= 3)
 
 
 async def test_drops_tasks_it_no_longer_owns():
