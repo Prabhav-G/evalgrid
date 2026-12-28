@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package evalgrid.v1;
+
+option java_multiple_files = true;
+option java_package = "dev.evalgrid.proto";
+
+// How workers get tasks and report on them. Workers always call the coordinator, never the
+// other way round. Every call can be repeated safely if its reply is lost.
+service WorkerService {
+  // Takes up to max_tasks ready tasks. An empty reply means there is nothing to do right now.
+  rpc LeaseTasks(LeaseTasksRequest) returns (LeaseTasksResponse);
+
+  // Extends the leases a worker still holds. Must arrive well within the 30 second lease.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse);
+
+  rpc FailTask(FailTaskRequest) returns (FailTaskResponse);
+}
+
+// One attempt at a task. The attempt number shows who holds the lease, so workers must send
+// back the one they were given.
+message TaskRef {
+  int64 task_id = 1;
+  int32 attempt = 2;
+}
+
+message LeaseTasksRequest {
+  string worker_id = 1;
+  int32 max_tasks = 2; // 1 to 100
+}
+
+message LeaseTasksResponse {
+  repeated Task tasks = 1;
+}
+
+message Task {
+  TaskRef ref = 1;
+  string payload_json = 2; // the dataset item
+  string spec_json = 3;    // the job's model, prompt template and scorer
+}
+
+message HeartbeatRequest {
+  repeated TaskRef held = 1;
+}
+
+message HeartbeatResponse {
+  // Tasks the worker no longer owns and should stop working on.
+  repeated TaskRef lost = 1;
+}
+
+message CompleteTaskRequest {
+  TaskRef ref = 1;
+  string output = 2;
+  optional double score = 3; // unset if the output could not be scored
+  int32 latency_ms = 4;
+}
+
+message CompleteTaskResponse {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    ACCEPTED = 1;
+    DUPLICATE = 2; // already recorded, so an earlier reply was lost
+    STALE = 3;     // the worker no longer owns the task and the result was discarded
+  }
+  Outcome outcome = 1;
+}
+
+message FailTaskRequest {
+  TaskRef ref = 1;
+  string error = 2;
+  bool retryable = 3;
+}
+
+message FailTaskResponse {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    RETRYING = 1;
+    DEAD = 2;
+    STALE = 3;
+  }
+  Outcome outcome = 1;
+}

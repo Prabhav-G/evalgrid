@@ -38,6 +38,9 @@ dependencies {
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// The contract is shared with the Python worker, so it lives outside this project.
+sourceSets.main.proto.srcDir '../proto'
+
 protobuf {
 	plugins {
 		grpc {
