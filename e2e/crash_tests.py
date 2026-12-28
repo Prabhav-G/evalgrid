@@ -151,6 +151,7 @@ def database_frozen(cluster, rng):
         docker("unpause", cluster.container)
     cluster.finish(job)
     expect(before < 300, "the database froze mid-job")
+    expect(not cluster.logged("result rejected", "worker"), "workers kept finished results until they could be saved")
     expect(status == 503, f"clients are told to try again, not {status}")
     return f"told to try again after {waited:.1f} s, then finished"
 

@@ -16,7 +16,8 @@ RPC_TIMEOUT = 5
 MAX_LEASE = 100
 HEARTBEATS_PER_LEASE = 3  # so two in a row can be missed
 # The coordinator may be restarting, so these are worth repeating. Every call is safe to repeat.
-TRANSIENT = {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED}
+# When a call runs out of time, the coordinator sometimes ends it first, and that arrives as CANCELLED.
+TRANSIENT = {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.CANCELLED}
 
 
 class Worker:

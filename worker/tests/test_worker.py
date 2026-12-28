@@ -101,9 +101,11 @@ async def test_never_holds_more_tasks_than_slots():
 async def test_repeats_a_report_until_it_gets_a_reply():
     coordinator = FakeCoordinator()
     coordinator.add()
-    coordinator.complete_errors = [grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED]
+    coordinator.complete_errors = [
+        grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.CANCELLED,
+    ]
     async with running_worker(coordinator):
-        await until(lambda: len(coordinator.completed) == 3)
+        await until(lambda: len(coordinator.completed) == 4)
 
     assert not coordinator.failed
 
