@@ -12,40 +12,14 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class TaskStore {
 
-	// FOR UPDATE locks each picked row, so no other transaction can pick it too.
-	// SKIP LOCKED makes concurrent callers move on to other rows instead of waiting.
-	// Picking in a CTE runs the LIMIT exactly once; inside IN (...) some plans repeat it.
-	// Retries go first. They become ready later than everything already queued, so otherwise one
-	// failed task would hold up its job until all of that had run.
-	private static final String LEASE = """
-			with retries as materialized (
-			    select id from tasks
-			    where state = 'PENDING' and attempt > 0 and run_after <= now()
-			    order by run_after, id
-			    limit :n
-			    for update skip locked
-			), fresh as materialized (
-			    select id from tasks
-			    where state = 'PENDING' and attempt = 0 and run_after <= now()
-			    order by run_after, id
-			    limit :n - (select count(*) from retries)
-			    for update skip locked
-			), picked as (
-			    select id from retries union all select id from fresh
-			)
-			update tasks t
-			set state = 'RUNNING',
-			    attempt = t.attempt + 1,
-			    worker_id = :worker,
-			    lease_expires_at = now() + interval '1 millisecond' * :leaseMs
-			from picked, jobs j
-			where t.id = picked.id and j.id = t.job_id
-			returning t.id, t.job_id, t.attempt, t.payload, j.spec
-			""";
-
 	// Doubles per attempt up to 64 s. The random factor stops tasks that failed together
 	// from all retrying at the same moment.
 	private static final String BACKOFF = "interval '1 second' * power(2, least(attempt, 6)) * (0.5 + random() / 2)";
+
+	// Written so that Postgres can't match it to an index that covers only unfinished tasks. After a
+	// finished job, its statistics say those indexes are nearly empty. It would then read a whole
+	// index to find one task, instead of looking the task up by id.
+	private static final String IS_RUNNING = "coalesce(state, '') = 'RUNNING'";
 
 	private final JdbcClient jdbc;
 
@@ -60,14 +34,17 @@ public class TaskStore {
 		return leaseDuration;
 	}
 
-	/** Leases up to {@code n} ready tasks. The order of the returned list is unspecified. */
+	/**
+	 * Leases up to {@code n} ready tasks, retries first. The order of the returned list is
+	 * unspecified. The query is in the database migration {@code V3__lease_function.sql}.
+	 */
 	public List<LeasedTask> lease(String workerId, int n) {
-		return jdbc.sql(LEASE)
+		return jdbc.sql("select * from lease_tasks(:worker, :n, :leaseMs)")
 			.param("worker", workerId)
 			.param("n", n)
 			.param("leaseMs", leaseDuration.toMillis())
-			.query((rs, row) -> new LeasedTask(rs.getLong("id"), rs.getObject("job_id", UUID.class),
-					rs.getInt("attempt"), rs.getString("payload"), rs.getString("spec")))
+			.query((rs, row) -> new LeasedTask(rs.getLong("task_id"), rs.getObject("job", UUID.class),
+					rs.getInt("task_attempt"), rs.getString("item"), rs.getString("job_spec")))
 			.list();
 	}
 
@@ -82,12 +59,12 @@ public class TaskStore {
 		int recorded = jdbc.sql("""
 				with finished as (
 				    update tasks set state = 'SUCCEEDED', lease_expires_at = null
-				    where id = :id and attempt = :attempt and state = 'RUNNING'
+				    where id = :id and attempt = :attempt and %s
 				    returning id, attempt
 				)
 				insert into results (task_id, attempt, output, score, latency_ms)
 				select id, attempt, :output, cast(:score as double precision), cast(:latency as int) from finished
-				""")
+				""".formatted(IS_RUNNING))
 			.param("id", taskId)
 			.param("attempt", attempt)
 			.param("output", result.output())
@@ -114,9 +91,9 @@ public class TaskStore {
 				    run_after = now() + %s,
 				    lease_expires_at = null,
 				    last_error = :error
-				where id = :id and attempt = :attempt and state = 'RUNNING'
+				where id = :id and attempt = :attempt and %s
 				returning state
-				""".formatted(BACKOFF))
+				""".formatted(BACKOFF, IS_RUNNING))
 			.param("retryable", retryable)
 			.param("error", error)
 			.param("id", taskId)
@@ -138,14 +115,14 @@ public class TaskStore {
 				    select t.id from tasks t
 				    join unnest(cast(:ids as bigint[]), cast(:attempts as int[])) as h (id, attempt)
 				      on t.id = h.id and t.attempt = h.attempt
-				    where t.state = 'RUNNING'
+				    where %s
 				    order by t.id
 				    for update of t
 				)
 				update tasks t set lease_expires_at = now() + interval '1 millisecond' * :leaseMs
 				from mine where t.id = mine.id
 				returning t.id, t.attempt
-				""")
+				""".formatted(IS_RUNNING))
 			.param("leaseMs", leaseDuration.toMillis())
 			.param("ids", held.stream().map(TaskAttempt::taskId).toArray(Long[]::new))
 			.param("attempts", held.stream().map(TaskAttempt::attempt).toArray(Integer[]::new))
