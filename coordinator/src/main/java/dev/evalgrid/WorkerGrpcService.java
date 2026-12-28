@@ -13,12 +13,16 @@ import dev.evalgrid.proto.TaskRef;
 import dev.evalgrid.proto.WorkerServiceGrpc.WorkerServiceImplBase;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.springframework.grpc.server.service.GrpcService;
 
 /** Translates worker calls to and from {@link TaskStore}, which holds all the rules. */
 @GrpcService
 class WorkerGrpcService extends WorkerServiceImplBase {
+
+	private static final Logger log = LoggerFactory.getLogger(WorkerGrpcService.class);
 
 	private static final int MAX_LEASE = 100;
 
@@ -33,7 +37,7 @@ class WorkerGrpcService extends WorkerServiceImplBase {
 		require(!request.getWorkerId().isBlank(), "worker_id is required");
 		require(request.getMaxTasks() >= 1 && request.getMaxTasks() <= MAX_LEASE,
 				"max_tasks must be between 1 and " + MAX_LEASE);
-		var response = LeaseTasksResponse.newBuilder();
+		var response = LeaseTasksResponse.newBuilder().setLeaseMs((int) store.leaseDuration().toMillis());
 		for (LeasedTask task : store.lease(request.getWorkerId(), request.getMaxTasks())) {
 			response.addTasks(Task.newBuilder()
 				.setRef(TaskRef.newBuilder().setTaskId(task.id()).setAttempt(task.attempt()))
@@ -59,6 +63,10 @@ class WorkerGrpcService extends WorkerServiceImplBase {
 		TaskResult result = new TaskResult(storable(request.getOutput()),
 				request.hasScore() ? request.getScore() : null, request.getLatencyMs());
 		CompleteOutcome outcome = store.complete(request.getRef().getTaskId(), request.getRef().getAttempt(), result);
+		if (outcome == CompleteOutcome.STALE) {
+			log.info("discarded late result for task {} attempt {}", request.getRef().getTaskId(),
+					request.getRef().getAttempt());
+		}
 		send(reply, CompleteTaskResponse.newBuilder().setOutcome(switch (outcome) {
 			case ACCEPTED -> CompleteTaskResponse.Outcome.ACCEPTED;
 			case DUPLICATE -> CompleteTaskResponse.Outcome.DUPLICATE;

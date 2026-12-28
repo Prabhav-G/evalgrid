@@ -1,9 +1,11 @@
 package dev.evalgrid;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,7 +28,7 @@ public class TaskStore {
 			set state = 'RUNNING',
 			    attempt = t.attempt + 1,
 			    worker_id = :worker,
-			    lease_expires_at = now() + interval '30 seconds'
+			    lease_expires_at = now() + interval '1 millisecond' * :leaseMs
 			from picked, jobs j
 			where t.id = picked.id and j.id = t.job_id
 			returning t.id, t.job_id, t.attempt, t.payload, j.spec
@@ -38,8 +40,15 @@ public class TaskStore {
 
 	private final JdbcClient jdbc;
 
-	public TaskStore(JdbcClient jdbc) {
+	private final Duration leaseDuration;
+
+	public TaskStore(JdbcClient jdbc, @Value("${evalgrid.lease-duration}") Duration leaseDuration) {
 		this.jdbc = jdbc;
+		this.leaseDuration = leaseDuration;
+	}
+
+	public Duration leaseDuration() {
+		return leaseDuration;
 	}
 
 	/** Leases up to {@code n} ready tasks. The order of the returned list is unspecified. */
@@ -47,6 +56,7 @@ public class TaskStore {
 		return jdbc.sql(LEASE)
 			.param("worker", workerId)
 			.param("n", n)
+			.param("leaseMs", leaseDuration.toMillis())
 			.query((rs, row) -> new LeasedTask(rs.getLong("id"), rs.getObject("job_id", UUID.class),
 					rs.getInt("attempt"), rs.getString("payload"), rs.getString("spec")))
 			.list();
@@ -120,10 +130,11 @@ public class TaskStore {
 				    order by t.id
 				    for update of t
 				)
-				update tasks t set lease_expires_at = now() + interval '30 seconds'
+				update tasks t set lease_expires_at = now() + interval '1 millisecond' * :leaseMs
 				from mine where t.id = mine.id
 				returning t.id, t.attempt
 				""")
+			.param("leaseMs", leaseDuration.toMillis())
 			.param("ids", held.stream().map(TaskAttempt::taskId).toArray(Long[]::new))
 			.param("attempts", held.stream().map(TaskAttempt::attempt).toArray(Integer[]::new))
 			.query((rs, row) -> new TaskAttempt(rs.getLong("id"), rs.getInt("attempt")))

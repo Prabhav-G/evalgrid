@@ -20,6 +20,8 @@ async def fake(prompt: str, options: dict) -> str:
     await asyncio.sleep(options.get("delay_ms", 0) / 1000)
     if random.random() < options.get("failure_rate", 0):
         raise RuntimeError("simulated model failure")
+    if "fail_on" in options and options["fail_on"] in prompt:
+        raise RuntimeError("simulated failure on this prompt")
     return prompt
 
 

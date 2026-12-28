@@ -90,6 +90,12 @@ class WorkerGrpcServiceTest {
 	}
 
 	@Test
+	void workersAreToldHowLongLeasesLast() {
+		assertThat(worker.leaseTasks(LeaseTasksRequest.newBuilder().setWorkerId("w1").setMaxTasks(1).build())
+			.getLeaseMs()).isEqualTo(30_000);
+	}
+
+	@Test
 	void badRequestsAreRejected() {
 		assertInvalid(() -> worker.leaseTasks(LeaseTasksRequest.newBuilder().setMaxTasks(1).build()));
 		assertInvalid(() -> worker.leaseTasks(LeaseTasksRequest.newBuilder().setWorkerId("w").setMaxTasks(0).build()));

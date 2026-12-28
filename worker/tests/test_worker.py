@@ -15,6 +15,7 @@ class FakeCoordinator(worker_pb2_grpc.WorkerServiceServicer):
     def __init__(self):
         self.queue: list[pb.Task] = []
         self.leased = 0
+        self.lease_ms = 0
         self.completed: list[pb.CompleteTaskRequest] = []
         self.failed: list[pb.FailTaskRequest] = []
         self.heartbeats: list[pb.HeartbeatRequest] = []
@@ -34,7 +35,7 @@ class FakeCoordinator(worker_pb2_grpc.WorkerServiceServicer):
     async def LeaseTasks(self, request, context):
         batch, self.queue = self.queue[: request.max_tasks], self.queue[request.max_tasks :]
         self.leased += len(batch)
-        return pb.LeaseTasksResponse(tasks=batch)
+        return pb.LeaseTasksResponse(tasks=batch, lease_ms=self.lease_ms)
 
     async def Heartbeat(self, request, context):
         self.heartbeats.append(request)
@@ -125,6 +126,17 @@ async def test_says_whether_a_failure_is_worth_retrying():
         await until(lambda: len(coordinator.failed) == 2)
 
     assert {r.ref.task_id: r.retryable for r in coordinator.failed} == {1: True, 2: False}
+
+
+async def test_heartbeats_three_times_per_lease():
+    coordinator = FakeCoordinator()
+    coordinator.lease_ms = 150
+    coordinator.add(delay_ms=60_000)
+    async with running_worker(coordinator, heartbeat_every=0.3, grace=0):
+        await until(lambda: coordinator.leased)
+        await asyncio.sleep(0.8)
+
+        assert len(coordinator.heartbeats) >= 5  # only 2 at the original interval
 
 
 async def test_drops_tasks_it_no_longer_owns():

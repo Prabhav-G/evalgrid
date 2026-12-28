@@ -11,7 +11,7 @@ service WorkerService {
   // Takes up to max_tasks ready tasks. An empty reply means there is nothing to do right now.
   rpc LeaseTasks(LeaseTasksRequest) returns (LeaseTasksResponse);
 
-  // Extends the leases a worker still holds. Must arrive well within the 30 second lease.
+  // Extends the leases a worker still holds. Must arrive well within lease_ms.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
 
   rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse);
@@ -33,6 +33,7 @@ message LeaseTasksRequest {
 
 message LeaseTasksResponse {
   repeated Task tasks = 1;
+  int32 lease_ms = 2; // how long a lease lasts without a heartbeat
 }
 
 message Task {

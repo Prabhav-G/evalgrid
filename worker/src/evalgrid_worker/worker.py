@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 
 RPC_TIMEOUT = 5
 MAX_LEASE = 100
+HEARTBEATS_PER_LEASE = 3  # so two in a row can be missed
 # The coordinator may be restarting, so these are worth repeating. Every call is safe to repeat.
 TRANSIENT = {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED}
 
@@ -58,6 +59,8 @@ class Worker:
         except grpc.aio.AioRpcError as error:
             log.warning("could not lease tasks: %s %s", error.code().name, error.details())
             return False
+        if reply.lease_ms:
+            self._heartbeat_every = reply.lease_ms / 1000 / HEARTBEATS_PER_LEASE
         for task in reply.tasks:
             key = (task.ref.task_id, task.ref.attempt)
             running = asyncio.create_task(self._process(task))
