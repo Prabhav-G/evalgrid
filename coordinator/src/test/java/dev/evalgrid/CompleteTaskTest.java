@@ -1,12 +1,14 @@
 package dev.evalgrid;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 @Import(TestcontainersConfiguration.class)
@@ -67,6 +69,16 @@ class CompleteTaskTest {
 
 		assertThat(store.complete(task.id(), task.attempt(), new TaskResult("?", null, 5)))
 			.isEqualTo(CompleteOutcome.ACCEPTED);
+	}
+
+	@Test
+	void ifTheResultCannotBeSavedTheTaskStaysUnfinished() {
+		LeasedTask task = leaseOne();
+		jdbc.sql("insert into results (task_id, attempt) values (?, 0)").param(task.id()).update();
+
+		assertThatThrownBy(() -> complete(task, "42")).isInstanceOf(DuplicateKeyException.class);
+
+		assertThat(fixtures.taskState(task.id())).isEqualTo("RUNNING");
 	}
 
 	private LeasedTask leaseOne() {

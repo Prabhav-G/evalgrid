@@ -8,7 +8,6 @@ import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
-import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class TaskStore {
@@ -63,26 +62,29 @@ public class TaskStore {
 	}
 
 	/**
-	 * Records a result and finishes the task in one transaction, but only for the attempt that
-	 * currently holds the lease. Safe to call again if the reply is lost.
+	 * Records a result and finishes the task, but only for the attempt that currently holds the
+	 * lease. Safe to call again if the reply is lost.
+	 *
+	 * <p>One statement does both, so they commit together with a single round trip to the
+	 * database. Separate statements would hold a connection for three.
 	 */
-	@Transactional
 	public CompleteOutcome complete(long taskId, int attempt, TaskResult result) {
-		int updated = jdbc.sql("""
-				update tasks set state = 'SUCCEEDED', lease_expires_at = null
-				where id = :id and attempt = :attempt and state = 'RUNNING'
-				""").param("id", taskId).param("attempt", attempt).update();
-		if (updated == 1) {
-			jdbc.sql("""
-					insert into results (task_id, attempt, output, score, latency_ms)
-					values (:id, :attempt, :output, :score, :latency)
-					""")
-				.param("id", taskId)
-				.param("attempt", attempt)
-				.param("output", result.output())
-				.param("score", result.score())
-				.param("latency", result.latencyMs())
-				.update();
+		int recorded = jdbc.sql("""
+				with finished as (
+				    update tasks set state = 'SUCCEEDED', lease_expires_at = null
+				    where id = :id and attempt = :attempt and state = 'RUNNING'
+				    returning id, attempt
+				)
+				insert into results (task_id, attempt, output, score, latency_ms)
+				select id, attempt, :output, cast(:score as double precision), cast(:latency as int) from finished
+				""")
+			.param("id", taskId)
+			.param("attempt", attempt)
+			.param("output", result.output())
+			.param("score", result.score())
+			.param("latency", result.latencyMs())
+			.update();
+		if (recorded == 1) {
 			return CompleteOutcome.ACCEPTED;
 		}
 		boolean alreadyRecorded = jdbc
