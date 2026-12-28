@@ -12,7 +12,7 @@ See [docs/design.md](docs/design.md) for how it works and [docs/RESULTS.md](docs
 - [x] gRPC service and Python worker
 - [x] REST API to submit, check and cancel jobs and fetch results
 - [x] Real models through any OpenAI-style chat server
-- [x] Crash testing: seven kinds of failure, using real processes
+- [x] Crash testing: nine kinds of failure, using real processes
 - [x] Metrics, a Grafana dashboard and a throughput benchmark
 - [ ] AWS deployment and dashboard
 
@@ -102,8 +102,8 @@ To kill workers, a coordinator and the database during real jobs, and check that
 uv run --project worker python e2e/crash_tests.py
 ```
 
-To measure throughput with 1 to 16 workers and a simulated model:
+To measure throughput with 1 to 16 workers and a simulated model, starting from a database that has been used before:
 
 ```bash
-uv run --project worker python e2e/benchmark.py
+uv run --project worker python e2e/benchmark.py --coordinator-in-docker --after-finished-job
 ```

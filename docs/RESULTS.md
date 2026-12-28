@@ -18,7 +18,7 @@
 ### How to read this
 
 - **It is not a scaling result.** The workers shared one laptop and one model server, and other work was running on the laptop at the same time. Model time includes waiting for a free place on the server.
-- **The accuracy is slightly low.** Half the outputs left out the `####` marker the prompt asks for, so the scorer used the last number instead. That marked at least 17 correct answers wrong, such as "Clyde will pay $12.00 for 5 apples and 5 oranges", which is up to 1.3 points. Outputs marked correct were only spot-checked.
+- **The accuracy is slightly low.** Half the outputs left out the `####` marker the prompt asks for, so the scorer used the last number instead. That marked about 18 correct answers wrong, such as "Clyde will pay $12.00 for 5 apples and 5 oranges", which is about 1.4 points. Outputs marked correct were only spot-checked.
 - **It is specific to this prompt and scorer.** Don't compare it with published scores that used a different prompt.
 
 ### Reproduce it
@@ -27,63 +27,78 @@ Follow "Evaluate a real model" in the [README](../README.md), start four workers
 
 ## 100 crash test runs in a row
 
-27 December 2026. `e2e/crash_tests.py --runs 100 --seed 2000 --clusters 4`, on the same MacBook Air. Each run causes seven kinds of failure in a cluster of two coordinators, four workers and Postgres, all separate processes. [design.md](design.md#crash-testing) describes each one.
+28 December 2026, at commit `32d2cb9`. `e2e/crash_tests.py --runs 100 --seed 9000 --clusters 4`, on the same MacBook Air. Each run goes through nine kinds of failure in a cluster of two coordinators, four workers and Postgres, all separate processes. [design.md](design.md#crash-testing) describes each one.
 
 | | |
 |---|---|
 | Runs passed in a row | 100 of 100 |
-| Failure scenarios | 700 |
-| Tasks checked | 150,000 |
+| Failure scenarios | 900 |
+| Tasks checked | 181,600 |
 | Tasks lost, or with more than one result | 0 |
 
-After every scenario, a checker compared each task and its result with what was submitted.
+After every scenario, a checker compared each task and its result with what was submitted. Five tasks in each run are bad on purpose, and it checked that those failed.
 
 ### How to read this
 
-- **An earlier attempt stopped at run 13.** The test had frozen a worker that was idle at that moment, so there was nothing to check. The test was fixed and the count restarted from zero.
-- **The tests found two bugs, both fixed before this run.** Workers threw away finished results if Postgres died while saving them, and the API returned 500 instead of 503 just after a database crash.
+- **Getting there took several attempts.** With the first seven scenarios, one attempt stopped at run 13 because of a mistake in the test, and the next passed 100 of 100. Adding a frozen database and large items stopped two more attempts, one in its first run and one at run 13. Each time the cause was fixed and the count restarted from zero.
+- **The tests found four bugs, all fixed.** Workers threw away finished results if Postgres died while saving them, and also if a call timed out in an unusual way. The API returned 500 instead of 503 just after a database crash. A very large job could use up the coordinator's memory.
 - **It used a fake model and 3 second leases** instead of the default 30, so that recovery is quick enough to repeat.
 - **Everything ran on one machine.** Network splits between machines and losing the database's disk were not tested.
 
-## Throughput, and one bottleneck fixed
+## Throughput with a used database
 
-27 December 2026. **Saving each result with one database round trip instead of three raised throughput 1.58x at 16 workers,** from 2,695 to 4,261 tasks a second.
+28 December 2026. **With an earlier job in the database, throughput at 16 workers went from 643 to 7,541 tasks a second.** In ordinary use, a second job of 50,000 tasks went from 30 seconds to 8.
 
 This measures EvalGrid's own overhead. The model is simulated: it waits 100 ms and returns.
 
-![Tasks per second by number of workers, before and after](../benchmarks/one-round-trip.svg)
+![Tasks per second by number of workers, before and after](../benchmarks/second-job.svg)
 
 | Workers | Before, tasks/s (range) | After, tasks/s (range) | Gain | Limit with no overhead |
 |---|---|---|---|---|
-| 1 | 463 (452-467) | 486 (483-489) | 1.05x | 640 |
-| 2 | 848 (830-866) | 941 (894-1,116) | 1.11x | 1,280 |
-| 4 | 1,444 (1,366-1,465) | 1,820 (1,771-1,827) | 1.26x | 2,560 |
-| 8 | 2,205 (2,068-2,223) | 3,018 (2,926-3,087) | 1.37x | 5,120 |
-| 16 | 2,695 (2,638-2,857) | 4,261 (4,121-4,586) | 1.58x | 10,240 |
+| 1 | 315 (294-328) | 538 (512-544) | 1.7x | 640 |
+| 2 | 450 (429-461) | 1,161 (1,127-1,205) | 2.6x | 1,280 |
+| 4 | 521 (506-560) | 2,406 (1,747-2,436) | 4.6x | 2,560 |
+| 8 | 631 (379-650) | 4,488 (4,348-4,579) | 7.1x | 5,120 |
+| 16 | 643 (614-651) | 7,541 (5,798-7,650) | 11.7x | 10,240 |
 
 Medians of 5 runs. The two builds took turns, and each measured the worker counts in random order.
 
-### How the bottleneck was found
+### What was wrong
 
-1. **It was waiting, not computing.** At 16 workers, the coordinator, Postgres and the workers together used about 2.6 of 8 cores. Recording a result took 139 ms on average, and 128 ms of that was spent waiting for one of the 10 database connections.
-2. **It was not the disk.** Turning off synchronous commit, only as an experiment, gained 3%.
-3. **It was round trips.** Sampling `pg_stat_activity` showed most busy connections idle inside a transaction, waiting for the coordinator's next message. Each result took three: update the task, insert the result, commit.
+Postgres chooses how to run a query from statistics about the table. After a finished job, they say that no task is waiting or running. For the next job, Postgres then read a whole index of unfinished tasks to find one task by its id: 97,050 rows in one logged case. At 16 workers it used 7 of the laptop's 8 cores doing that. [design.md](design.md#out-of-date-statistics) describes the fix.
 
-The fix does the update and the insert in one statement, which is still atomic. In two short trials of each option, it also beat raising the pool from 10 to 30 connections on the old code: about 4,500 tasks a second against 3,900.
+**It happens by itself.** In one trial of each build, two jobs of 50,000 tasks ran one after the other on 16 workers. Between them, Postgres updated its own statistics within 18 seconds.
+
+| | First job | Second job |
+|---|---|---|
+| Before | 9 s | 30 s |
+| After | 9 s | 8 s |
+
+### How much came from what
+
+With an empty database the statistics problem doesn't arise, and the gain is much smaller. At 16 workers, medians of 5 runs:
+
+| Build | Tasks/s (range) |
+|---|---|
+| Three database round trips per result | 5,781 (5,612-6,024) |
+| One round trip | 6,810 (5,573-7,101) |
+| Current: also 20 connections instead of 10, and retries first | 7,386 (5,358-7,703) |
+
+### A correction
+
+An earlier version of this page said that saving each result with one round trip instead of three raised throughput 1.58x. That was measured with the coordinator outside Docker and Postgres inside it. On a Mac, traffic between the two goes through Docker Desktop's slow network, which made round trips look more important than they are. With the coordinator next to Postgres, the same change gives 1.18x. That benchmark also always started from an empty database, so it missed the larger problem above. Its [measurements](../benchmarks/one-round-trip.json) are kept for reference.
 
 ### How to read this
 
 - **It is not a real model's throughput.** Real models are far slower, so the model would be the limit long before the coordinator.
-- **Everything shared one laptop,** a MacBook Air M3 on battery, with one coordinator and 64 tasks at once per worker. Postgres ran in Docker Desktop, whose networking may make round trips slower than they would be on Linux, and that could exaggerate the gain.
-- **Scaling is not linear.** 16 workers did 8.8 times the work of one, up from 5.8 times. Waiting for a connection is still the largest delay. A larger pool helps further, at about 5,900 tasks a second with 30 connections in the same short trials, but the default is unchanged.
-
-The raw measurements are in [one-round-trip.json](../benchmarks/one-round-trip.json).
+- **11.7x is for the moments when the statistics are out of date,** which the benchmark sets up on purpose. Postgres updates them now and then, so the effect on a whole job is smaller, like the 30 and 8 seconds above.
+- **Everything shared one laptop,** a MacBook Air M3, with one coordinator and 64 tasks at once per worker. The coordinator and Postgres ran in Docker, and the workers outside it.
 
 ### Reproduce it
 
-Build the coordinator at commits `d624261` (before) and `9c23484` (after), keep both jars, then:
+Build the coordinator at commits `9c23484` (before) and `35aa362` (after), keep both jars, then:
 
 ```bash
-uv run --project worker python e2e/benchmark.py --jar before=before.jar --jar after=after.jar --out benchmarks/one-round-trip.json
-python3 benchmarks/chart.py benchmarks/one-round-trip.json
+uv run --project worker python e2e/benchmark.py --coordinator-in-docker --after-finished-job --jar before=before.jar --jar after=after.jar --out benchmarks/second-job.json
+python3 benchmarks/chart.py benchmarks/second-job.json
 ```

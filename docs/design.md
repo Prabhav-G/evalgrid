@@ -43,14 +43,23 @@ A periodic job finalizer closes jobs with no `PENDING` or `RUNNING` tasks. Check
 
 - `FOR UPDATE` stops two workers picking the same row. `SKIP LOCKED` only affects speed: without it, workers wait for each other but stay correct.
 - Rows are picked in a CTE so that `LIMIT` runs exactly once.
+- The query is a database function, `lease_tasks`, so that its plan can be fixed. See [Out-of-date statistics](#out-of-date-statistics).
 - The concurrency test checks that every attempt is 1. A double lease raises the attempt to 2, so looking for a repeated (task, attempt) pair would miss it.
-- Tasks run in the order they became ready, so a retry waits behind everything already queued. In a long queue, one retried task can hold up the end of its job.
+- Retries that are ready go before new tasks. Otherwise one failed task would hold up its job until everything already queued had run, including later jobs. New tasks run in the order they were submitted.
 - Ordering is approximate. Workers skip rows that others hold.
+
+## Out-of-date statistics
+
+Postgres chooses how to run a query from statistics about the table, and those always lag behind a queue. After a finished job, they say that no task is waiting or running. Postgres then expects the indexes that cover only unfinished tasks to be nearly empty, and reads a whole one to find a single task. With 100,000 tasks queued, saving one result took 21 ms instead of well under 1 ms.
+
+- `lease_tasks` turns off the alternatives to walking an index in order, for that function only.
+- Lookups by id write the state check in a form that Postgres can't match to those indexes, so it uses the primary key.
+- `StaleStatisticsTest` counts the rows that each worker call reads in this situation.
 
 ## Reporting and recovery
 
 - A worker must send back the attempt number it was given. Completing, failing or extending a lease only works if that attempt still holds the task.
-- Finishing a task and saving its result is one SQL statement, so both happen or neither does. It also needs one database round trip instead of three, which [raised throughput 1.58x](RESULTS.md#throughput-and-one-bottleneck-fixed).
+- Finishing a task and saving its result is one SQL statement, so both happen or neither does. It also needs one database round trip instead of three.
 - Completing twice returns `DUPLICATE`, so a worker can safely retry when a reply is lost. A report from an attempt that lost its lease returns `STALE` and is discarded.
 - An expired lease uses up an attempt, just like a reported failure. Otherwise a task that crashes its worker would be retried forever.
 - Until an expired lease is taken back, its worker can still finish or extend it. Nobody else has the task yet, so this is safe and avoids wasted work.
@@ -81,7 +90,9 @@ The gRPC port has no authentication yet, so it only accepts connections from the
 
 - A job and all its tasks are created in one transaction, so a crash can't leave a job with only some of its tasks.
 - The unique idempotency key makes repeats safe, even at the same moment: the second insert waits for the first, then returns that job. Using a key again for a different job is refused with a 409 rather than silently ignored.
-- If Postgres can't be reached, requests get a 503. With the idempotency key, a client can simply send the job again.
+- If Postgres can't be reached, or stops answering, requests get a 503 within about 5 seconds. With the idempotency key, a client can simply send the job again. Calls wait less time for a connection than workers wait for a reply, so abandoned calls don't pile up.
+- Numbers are stored exactly as sent. Text that isn't valid Unicode is refused, as the database would change it silently.
+- An item, and the spec, can be at most 1 MB each, because a worker is sent up to 100 at once. A whole request can be at most 32 MB (`MAX_REQUEST_SIZE`), because the coordinator holds it in memory while saving it.
 - Results are paged by item index rather than by offset, and include unfinished items. Paging through a job that is still running never skips or repeats an item.
 - Like the gRPC port, the HTTP port has no authentication yet and only accepts connections from the same machine by default.
 
@@ -102,6 +113,8 @@ The gRPC port has no authentication yet, so it only accepts connections from the
 | Lost replies | A proxy drops 30% of replies after the result is saved | The repeated report is recognised as a duplicate |
 | Coordinator crash | `kill -9` one of two | Workers carry on with the other |
 | Database crash | Postgres is killed and restarted, once mid-job and once while idle | Work resumes, saved results are kept, workers hold on to unsaved ones, and new jobs are accepted or told to try again |
+| Database frozen | `docker pause` mid-job | Clients are told to try again within seconds, and the job finishes once it wakes |
+| Large items | 16 long items for one worker, at least 8 MB, twice what gRPC accepts in one message by default | They arrive the first time |
 | Bad input | Some items always fail, some are malformed | They end as `DEAD` and the rest of the job finishes |
 | Duplicate submission | 12 identical requests at once, to both coordinators | One job, and no task leased twice |
 

@@ -1,4 +1,4 @@
-"""Draws a benchmark file as an SVG.  python benchmarks/chart.py benchmarks/one-round-trip.json"""
+"""Draws a benchmark file as an SVG.  python benchmarks/chart.py benchmarks/second-job.json"""
 
 import json
 import statistics
