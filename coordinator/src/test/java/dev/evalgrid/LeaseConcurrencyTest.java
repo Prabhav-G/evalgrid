@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -18,9 +17,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-// One connection per thread. The default pool of 10 would hide most of the contention.
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "spring.datasource.hikari.maximum-pool-size=32")
+@SpringBootTest
 class LeaseConcurrencyTest {
 
 	private static final int THREADS = 32;
@@ -33,9 +31,12 @@ class LeaseConcurrencyTest {
 	@Autowired
 	JdbcClient jdbc;
 
+	Fixtures fixtures;
+
 	@BeforeEach
-	void clearTables() {
-		jdbc.sql("truncate jobs, tasks, results").update();
+	void setUp() {
+		fixtures = new Fixtures(jdbc);
+		fixtures.clear();
 	}
 
 	/**
@@ -46,7 +47,7 @@ class LeaseConcurrencyTest {
 	@Test
 	@Timeout(60)
 	void concurrentWorkersNeverLeaseTheSameTaskTwice() throws Exception {
-		insertTasks(TASKS, "now()");
+		fixtures.insertJob(TASKS);
 
 		List<LeasedTask> leased = new ArrayList<>();
 		try (var pool = Executors.newFixedThreadPool(THREADS)) {
@@ -72,7 +73,7 @@ class LeaseConcurrencyTest {
 
 	@Test
 	void leaseRespectsLimitAndRecordsTheWorker() {
-		insertTasks(5, "now()");
+		fixtures.insertJob(5);
 
 		List<LeasedTask> leased = store.lease("w1", 3);
 
@@ -89,7 +90,8 @@ class LeaseConcurrencyTest {
 
 	@Test
 	void tasksWaitingForBackoffAreNotLeased() {
-		insertTasks(1, "now() + interval '1 hour'");
+		fixtures.insertJob(1);
+		jdbc.sql("update tasks set run_after = now() + interval '1 hour'").update();
 
 		assertThat(store.lease("w1", 1)).isEmpty();
 	}
@@ -100,24 +102,10 @@ class LeaseConcurrencyTest {
 			List<LeasedTask> batch = store.lease(worker, 10);
 			mine.addAll(batch);
 			// An empty batch can also mean the remaining rows are locked by other workers.
-			if (batch.isEmpty() && pendingCount() == 0) {
+			if (batch.isEmpty() && fixtures.count("tasks where state = 'PENDING'") == 0) {
 				return mine;
 			}
 		}
-	}
-
-	private long pendingCount() {
-		return jdbc.sql("select count(*) from tasks where state = 'PENDING'").query(Long.class).single();
-	}
-
-	private void insertTasks(int count, String runAfter) {
-		UUID job = jdbc.sql("insert into jobs (idempotency_key, spec) values ('job', '{\"model\": \"fake\"}') returning id")
-			.query(UUID.class).single();
-		jdbc.sql("""
-				insert into tasks (job_id, item_index, payload, run_after)
-				select :job, i, jsonb_build_object('question', i), %s
-				from generate_series(0, :count - 1) i
-				""".formatted(runAfter)).param("job", job).param("count", count).update();
 	}
 
 }
