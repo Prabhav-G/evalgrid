@@ -30,37 +30,41 @@ TASKS = 50_000  # the most one job can hold
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4, 8, 16])
-    parser.add_argument("--slots", type=int, default=16, help="tasks each worker runs at once")
+    parser.add_argument("--slots", type=int, default=64, help="tasks each worker runs at once")
     parser.add_argument("--coordinators", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--seconds", type=float, default=8, help="length of each measurement")
-    parser.add_argument("--label", default="", help="saved with the results, to say what was tested")
+    parser.add_argument("--seconds", type=float, default=5, help="length of each measurement")
+    parser.add_argument("--jar", action="append", metavar="NAME=PATH", help="a coordinator build to test. Repeat it to "
+                        "compare builds, which take turns so that both see the same conditions")
     parser.add_argument("--out", type=Path, help="where to save the raw measurements")
     args = parser.parse_args()
-    if not JAR.exists():
-        sys.exit(f"{JAR} not found. Build it with ./gradlew bootJar")
+    builds = dict(jar.split("=", 1) for jar in args.jar) if args.jar else {"current": str(JAR)}
+    for path in builds.values():
+        if not Path(path).exists():
+            sys.exit(f"{path} not found. Build it with ./gradlew bootJar")
     logs = Path(tempfile.mkdtemp(prefix="evalgrid-benchmark-"))
     print(f"logs in {logs}", flush=True)
     runs = []
     for repeat in range(args.repeats):
-        order = random.sample(args.workers, len(args.workers))
-        with Cluster(logs / f"repeat-{repeat}", args.coordinators, 0, args.slots, lease_seconds=30) as cluster:
-            measure(cluster, max(args.workers), 5)  # the first seconds of Java are slow, so throw them away
-            for workers in order:
-                run = {"repeat": repeat, "workers": workers} | measure(cluster, workers, args.seconds)
-                run["ideal_per_second"] = workers * args.slots * 1000 / DELAY_MS
-                runs.append(run)
-                print(json.dumps(run), flush=True)
+        for build in random.sample(list(builds), len(builds)):
+            with Cluster(logs / f"{build}-{repeat}", args.coordinators, 0, args.slots, 30, builds[build]) as cluster:
+                measure(cluster, max(args.workers), 5)  # the first seconds of Java are slow, so throw them away
+                for workers in random.sample(args.workers, len(args.workers)):
+                    run = {"build": build, "repeat": repeat, "workers": workers}
+                    runs.append(run | measure(cluster, workers, args.seconds))
+                    print(json.dumps(runs[-1]), flush=True)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        about = {"label": args.label, "slots": args.slots, "coordinators": args.coordinators, "delay_ms": DELAY_MS,
-                 "seconds": args.seconds}
-        args.out.write_text(json.dumps(about | {"runs": runs}, indent=1) + "\n")
-    print(f"\n{'workers':>7} {'median/s':>9} {'range':>12} {'ideal/s':>8}")
-    for workers in sorted(args.workers):
-        rates = [run["per_second"] for run in runs if run["workers"] == workers]
-        print(f"{workers:>7} {statistics.median(rates):>9.0f} {f'{min(rates):.0f}-{max(rates):.0f}':>12} "
-              f"{workers * args.slots * 1000 / DELAY_MS:>8.0f}")
+        settings = {"slots": args.slots, "coordinators": args.coordinators, "delay_ms": DELAY_MS,
+                    "seconds": args.seconds}
+        lines = ",\n  ".join(json.dumps(run) for run in runs)
+        args.out.write_text(f'{{"settings": {json.dumps(settings)},\n "runs": [\n  {lines}\n]}}\n')
+    print(f"\n{'build':>10} {'workers':>7} {'median/s':>9} {'range':>12} {'ideal/s':>8}")
+    for build in builds:
+        for workers in sorted(args.workers):
+            rates = [run["per_second"] for run in runs if (run["build"], run["workers"]) == (build, workers)]
+            print(f"{build:>10} {workers:>7} {statistics.median(rates):>9.0f} "
+                  f"{f'{min(rates):.0f}-{max(rates):.0f}':>12} {workers * args.slots * 1000 / DELAY_MS:>8.0f}")
 
 
 def measure(cluster, workers, seconds):

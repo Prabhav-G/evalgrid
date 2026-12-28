@@ -29,9 +29,9 @@ class Process:
 class Cluster:
     """A throwaway Postgres, coordinators and workers, all separate processes."""
 
-    def __init__(self, logs: Path, coordinators=2, workers=4, slots=4, lease_seconds=3):
+    def __init__(self, logs: Path, coordinators=2, workers=4, slots=4, lease_seconds=3, jar=JAR):
         self.size = coordinators, workers
-        self.slots, self.lease_seconds = slots, lease_seconds
+        self.slots, self.lease_seconds, self.jar = slots, lease_seconds, jar
         self.logs = logs
         self.logs.mkdir(parents=True)
         self.container = None
@@ -71,7 +71,7 @@ class Cluster:
         return Process(name, popen, **details)
 
     def _launch_coordinator(self, http_port, grpc_port):
-        return self._launch("coordinator", ["java", "-Xmx256m", "-XX:+UseSerialGC", "-jar", str(JAR)], {
+        return self._launch("coordinator", ["java", "-Xmx256m", "-XX:+UseSerialGC", "-jar", str(self.jar)], {
             "SERVER_PORT": str(http_port), "GRPC_PORT": str(grpc_port), "LEASE_DURATION": f"{self.lease_seconds}s",
             "DATABASE_URL": f"jdbc:postgresql://127.0.0.1:{self.database_port}/evalgrid",
         }, http_port=http_port, grpc_port=grpc_port)
