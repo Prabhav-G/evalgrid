@@ -1,6 +1,7 @@
 package dev.evalgrid;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -102,6 +103,32 @@ public class TaskStore {
 			.optional()
 			.map(state -> state.equals("PENDING") ? FailOutcome.RETRYING : FailOutcome.DEAD)
 			.orElse(FailOutcome.STALE);
+	}
+
+	/**
+	 * Extends the leases a worker still holds. Returns the attempts it no longer owns, because
+	 * they expired or were cancelled, so the worker can stop working on them.
+	 */
+	public List<TaskAttempt> heartbeat(List<TaskAttempt> held) {
+		// Rows are locked in id order so this can't deadlock with a job being cancelled.
+		Set<TaskAttempt> extended = jdbc.sql("""
+				with mine as materialized (
+				    select t.id from tasks t
+				    join unnest(cast(:ids as bigint[]), cast(:attempts as int[])) as h (id, attempt)
+				      on t.id = h.id and t.attempt = h.attempt
+				    where t.state = 'RUNNING'
+				    order by t.id
+				    for update of t
+				)
+				update tasks t set lease_expires_at = now() + interval '30 seconds'
+				from mine where t.id = mine.id
+				returning t.id, t.attempt
+				""")
+			.param("ids", held.stream().map(TaskAttempt::taskId).toArray(Long[]::new))
+			.param("attempts", held.stream().map(TaskAttempt::attempt).toArray(Integer[]::new))
+			.query((rs, row) -> new TaskAttempt(rs.getLong("id"), rs.getInt("attempt")))
+			.set();
+		return held.stream().filter(attempt -> !extended.contains(attempt)).toList();
 	}
 
 }
