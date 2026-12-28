@@ -5,6 +5,7 @@ description = "Runs EvalGrid evaluation tasks"
 requires-python = ">=3.12"
 dependencies = [
     "grpcio>=1.86.1",
+    "httpx>=0.29.0",
     "protobuf>=7.37.1",
 ]
 
