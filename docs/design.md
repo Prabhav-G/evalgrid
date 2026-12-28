@@ -80,6 +80,7 @@ The gRPC port has no authentication yet, so it only accepts connections from the
 
 - A job and all its tasks are created in one transaction, so a crash can't leave a job with only some of its tasks.
 - The unique idempotency key makes repeats safe, even at the same moment: the second insert waits for the first, then returns that job. Using a key again for a different job is refused with a 409 rather than silently ignored.
+- If Postgres can't be reached, requests get a 503. With the idempotency key, a client can simply send the job again.
 - Results are paged by item index rather than by offset, and include unfinished items. Paging through a job that is still running never skips or repeats an item.
 - Like the gRPC port, the HTTP port has no authentication yet and only accepts connections from the same machine by default.
 
@@ -93,7 +94,7 @@ The gRPC port has no authentication yet, so it only accepts connections from the
 | Worker frozen past its lease | `SIGSTOP`, then `SIGCONT` once another worker has started its tasks | Its late results are rejected |
 | Lost replies | A proxy drops 30% of replies after the result is saved | The repeated report is recognised as a duplicate |
 | Coordinator crash | `kill -9` one of two | Workers carry on with the other |
-| Database crash | Postgres is killed and restarted | Work resumes, saved results are kept and workers hold on to unsaved ones |
+| Database crash | Postgres is killed and restarted, once mid-job and once while idle | Work resumes, saved results are kept, workers hold on to unsaved ones, and new jobs are accepted or told to try again |
 | Bad input | Some items always fail, some are malformed | They end as `DEAD` and the rest of the job finishes |
 | Duplicate submission | 12 identical requests at once, to both coordinators | One job, and no task leased twice |
 

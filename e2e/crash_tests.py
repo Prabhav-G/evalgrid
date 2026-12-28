@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -47,9 +48,10 @@ SLOTS = 4
 def worker_crash(cluster, rng):
     """kill -9 a worker. Its leases expire and other workers redo its tasks."""
     job = cluster.submit(range(300))
-    cluster.wait_for_results(job, rng.randint(10, 200))
+    cluster.wait_for_results(job, rng.randint(10, 150))
     orphans = []
     while not orphans:  # a worker killed between tasks proves nothing, so kill another
+        expect(cluster.unfinished(job), "a worker holding tasks was killed before the job ended")
         victim = rng.choice(cluster.workers)
         cluster.kill(victim)
         cluster.workers.remove(victim)
@@ -64,21 +66,28 @@ def worker_crash(cluster, rng):
 
 def worker_frozen(cluster, rng):
     """Freeze a worker past its leases, then wake it while others redo its tasks."""
-    job = cluster.submit(range(60), delay_ms=600)
+    job = cluster.submit(range(80), delay_ms=600)
     cluster.wait_for_results(job, rng.randint(1, 20))
-    victim = rng.choice(cluster.workers)
-    os.kill(victim.pid, signal.SIGSTOP)
-    try:
+    held = []
+    while not held:  # a worker is idle for a few milliseconds between tasks, so freeze another
+        expect(cluster.unfinished(job), "a worker holding tasks was frozen before the job ended")
+        victim = rng.choice(cluster.workers)
+        os.kill(victim.pid, signal.SIGSTOP)
+        time.sleep(0.5)  # let results it had already sent be saved
         held = cluster.tasks_held_by(job, victim.name)
-        expect(held, "the frozen worker held tasks")
+        if not held:
+            os.kill(victim.pid, signal.SIGCONT)
+    try:
         until("a frozen task to be running elsewhere", 30, lambda: cluster.sql(
             "select 1 from tasks where id = any(%s) and attempt > 1 and state = 'RUNNING'", held))
     finally:
         os.kill(victim.pid, signal.SIGCONT)
     cluster.finish(job)
+    # It usually reports its results first. If a heartbeat gets there first, it learns that it lost the tasks.
     late = [task for task in held if cluster.logged(f"discarded late result for task {task} attempt 1")]
-    expect(late, "the frozen worker's late results were rejected")
-    return f"{len(late)} late results rejected"
+    told = [task for task in held if cluster.logged(f"task {task} attempt 1 was lost", victim.name)]
+    expect(late or told, "the frozen worker's late results were rejected, or it gave the tasks up")
+    return f"{len(late)} late results rejected, {len(set(told) - set(late))} tasks given up"
 
 
 def lost_replies(cluster, rng):
@@ -123,6 +132,12 @@ def database_restart(cluster, rng):
     expect(len(saved) < 300, "the database went down mid-job")
     expect(saved <= set(cluster.sql(results, job)), "results saved before the crash were kept")
     expect(not cluster.logged("result rejected", "worker"), "workers kept finished results until they could be saved")
+
+    # Crash it again while idle. The coordinators are left holding dead connections, so a client
+    # that submits a job now must succeed or be told to try again.
+    docker("restart", "-t", "0", cluster.container)
+    cluster.wait_for_database()
+    cluster.finish(cluster.submit(range(20), retry=True))
     return f"{len(saved)} results saved before the crash were kept"
 
 
@@ -289,14 +304,26 @@ class Cluster:
         model = {"backend": "fake", "delay_ms": delay_ms} | model
         return {"spec": {"model": model, "prompt": "{answer}", "scorer": "exact"}, "items": items}
 
-    def submit(self, answers, **model):
-        return self.submit_items([{"answer": answer} for answer in answers], **model)
+    def submit(self, answers, **options):
+        return self.submit_items([{"answer": answer} for answer in answers], **options)
 
-    def submit_items(self, items, **model):
+    def submit_items(self, items, retry=False, **model):
+        """With retry, repeats the request when told to try again. Any other error still fails."""
         url = f"http://127.0.0.1:{self.coordinators[0].http_port}/jobs"
-        job = request(url, self.job_body(items, **model), str(uuid.uuid4()))[1]["job"]["id"]
+        body, key = self.job_body(items, **model), str(uuid.uuid4())
+        for attempts_left in reversed(range(100 if retry else 1)):
+            try:
+                job = request(url, body, key)[1]["job"]["id"]
+                break
+            except urllib.error.HTTPError as error:
+                if error.code != 503 or not attempts_left:
+                    raise
+                time.sleep(0.1)
         self.sizes[job] = len(items)
         return job
+
+    def unfinished(self, job):
+        return self.sql("select 1 from tasks where job_id = %s and state in ('PENDING', 'RUNNING') limit 1", job)
 
     def wait_for_results(self, job, count):
         """Waits for at least this many results and returns how many there are."""

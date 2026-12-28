@@ -1,6 +1,9 @@
 package dev.evalgrid;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,9 +20,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.context.WebApplicationContext;
 
 @Import(TestcontainersConfiguration.class)
@@ -186,6 +191,18 @@ class JobControllerTest {
 				  "latencyMs": null, "lastError": "bad input", "item": {"question": "b", "answer": "x"}}],
 				 "nextAfter": null}""");
 		assertThat(http.get().uri("/jobs/" + UUID.randomUUID() + "/results")).hasStatus(404);
+	}
+
+	@Test
+	void anUnreachableDatabaseMeansTryAgain() {
+		JobStore broken = mock(JobStore.class);
+		when(broken.latest(anyInt())).thenThrow(new CannotGetJdbcConnectionException("down"))
+			.thenThrow(new TransactionSystemException("rollback failed"));
+		MockMvcTester http = MockMvcTester.of(List.of(new JobController(broken)),
+				builder -> builder.setControllerAdvice(new DatabaseDownAdvice()).build());
+
+		assertThat(http.get().uri("/jobs")).hasStatus(503);
+		assertThat(http.get().uri("/jobs")).hasStatus(503);
 	}
 
 	private MvcTestResult submit(String key, String body) {
