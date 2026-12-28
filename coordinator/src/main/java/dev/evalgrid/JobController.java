@@ -1,6 +1,7 @@
 package dev.evalgrid;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
@@ -27,6 +28,9 @@ class JobController {
 
 	private static final int MAX_KEY_LENGTH = 200;
 
+	/** A worker is sent up to 100 tasks at once, each with its item and spec. */
+	private static final int MAX_JSON_LENGTH = 1_000_000;
+
 	private final JobStore jobs;
 
 	JobController(JobStore jobs) {
@@ -52,7 +56,7 @@ class JobController {
 		checkItems(request.items());
 		Submission submission;
 		try {
-			submission = jobs.submit(key, request.spec().toString(), request.items().toString());
+			submission = jobs.submit(key, storable(request.spec()), storable(request.items()));
 		}
 		catch (DataIntegrityViolationException error) {
 			// For example a NUL character or a huge number, which are valid JSON.
@@ -109,6 +113,7 @@ class JobController {
 	/** Checks only the shape. Workers know which models and scorers exist. */
 	private static void checkSpec(JsonNode spec) {
 		require(spec != null && spec.isObject(), "spec must be an object");
+		require(spec.toString().length() <= MAX_JSON_LENGTH, "spec must be at most " + MAX_JSON_LENGTH + " characters");
 		require(spec.path("model").path("backend").isString(), "spec.model.backend must be a string");
 		require(spec.path("prompt").isString(), "spec.prompt must be a string");
 		require(spec.path("scorer").isString(), "spec.scorer must be a string");
@@ -119,7 +124,16 @@ class JobController {
 				"items must be an array of 1 to " + MAX_ITEMS + " objects");
 		for (int i = 0; i < items.size(); i++) {
 			require(items.get(i).isObject(), "items[" + i + "] must be an object");
+			require(items.get(i).toString().length() <= MAX_JSON_LENGTH,
+					"items[" + i + "] must be at most " + MAX_JSON_LENGTH + " characters");
 		}
+	}
+
+	/** Half of a surrogate pair is allowed in JSON, but the database would silently get a "?" instead. */
+	private static String storable(JsonNode json) {
+		String text = json.toString();
+		require(StandardCharsets.UTF_8.newEncoder().canEncode(text), "the job contains text that is not valid Unicode");
+		return text;
 	}
 
 	private static void require(boolean condition, String message) {

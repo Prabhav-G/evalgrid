@@ -124,6 +124,31 @@ class JobControllerTest {
 	}
 
 	@Test
+	void numbersAreStoredExactly() {
+		String item = "{\"a\": 0.12345678901234567890123, \"b\": 1.10, \"c\": 1e30}";
+
+		assertThat(submit("k1", "{\"spec\": %s, \"items\": [%s]}".formatted(SPEC, item))).hasStatus(201);
+
+		assertThat(jdbc.sql("select payload = cast(? as jsonb) and payload::text like '%1.10%' from tasks")
+			.param(item)
+			.query(Boolean.class)
+			.single()).isTrue();
+	}
+
+	@Test
+	void anOversizedItemIsRejected() {
+		String item = "{\"doc\": \"%s\"}".formatted("x".repeat(1_000_000));
+
+		assertThat(submit("k1", "{\"spec\": %s, \"items\": [%s]}".formatted(SPEC, item))).hasStatus(400);
+	}
+
+	@Test
+	void brokenUnicodeIsRejected() {
+		assertThat(submit("k1", "{\"spec\": %s, \"items\": [{\"q\": \"\\ud83d\"}]}".formatted(SPEC))).hasStatus(400);
+		assertThat(fixtures.count("jobs")).isZero();
+	}
+
+	@Test
 	void progressCountsTasksAndAveragesScores() {
 		String id = id(submit("k1", JOB));
 		List<LeasedTask> leased = store.lease("w1", 2);
