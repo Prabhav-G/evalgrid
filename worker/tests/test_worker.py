@@ -6,6 +6,7 @@ import grpc
 
 from evalgrid.v1 import worker_pb2 as pb
 from evalgrid.v1 import worker_pb2_grpc
+from evalgrid_worker.backends import BACKENDS
 from evalgrid_worker.worker import Worker
 
 
@@ -116,6 +117,19 @@ async def test_a_rejected_result_fails_the_task():
 
     assert "RESOURCE_EXHAUSTED" in coordinator.failed[0].error
     assert len(coordinator.completed) == 1
+
+
+async def test_half_characters_do_not_lose_the_result(monkeypatch):
+    async def cut_off(prompt, options):
+        return "ok \ud83d"
+
+    monkeypatch.setitem(BACKENDS, "fake", cut_off)
+    coordinator = FakeCoordinator()
+    coordinator.add()
+    async with running_worker(coordinator):
+        await until(lambda: coordinator.completed)
+
+    assert coordinator.completed[0].output == "ok ?"
 
 
 async def test_says_whether_a_failure_is_worth_retrying():

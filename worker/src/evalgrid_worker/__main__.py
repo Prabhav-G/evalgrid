@@ -30,6 +30,9 @@ def main() -> None:
 async def serve(args: argparse.Namespace) -> None:
     # By default gRPC waits up to two minutes between reconnects, far longer than a lease lasts.
     options = [
+        # The default of 4 MB can be less than one batch of long prompts. Those tasks would be leased
+        # but never arrive.
+        ("grpc.max_receive_message_length", -1),
         ("grpc.initial_reconnect_backoff_ms", 500),
         ("grpc.max_reconnect_backoff_ms", 5000),
         # Spread calls over every coordinator that is up, so losing one doesn't stop the worker.

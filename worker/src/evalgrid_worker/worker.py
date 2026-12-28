@@ -82,7 +82,7 @@ class Worker:
 
     async def _complete(self, ref: pb.TaskRef, result) -> None:
         request = pb.CompleteTaskRequest(
-            ref=ref, output=result.output, score=result.score, latency_ms=result.latency_ms
+            ref=ref, output=sendable(result.output), score=result.score, latency_ms=result.latency_ms
         )
         try:
             await self._call(self._stub.CompleteTask, request)
@@ -93,7 +93,7 @@ class Worker:
     async def _fail(self, ref: pb.TaskRef, message: str, *, retryable: bool) -> None:
         log.info("task %s attempt %s failed: %s", ref.task_id, ref.attempt, message)
         try:
-            await self._call(self._stub.FailTask, pb.FailTaskRequest(ref=ref, error=message[:2000], retryable=retryable))
+            await self._call(self._stub.FailTask, pb.FailTaskRequest(ref=ref, error=sendable(message[:2000]), retryable=retryable))
         except grpc.aio.AioRpcError as error:
             log.error("could not report failure of task %s, its lease will expire: %s", ref.task_id, error.code().name)
 
@@ -142,3 +142,8 @@ class Worker:
         if give_back:
             # If the coordinator can't be reached either, the leases expire instead.
             await asyncio.wait([asyncio.create_task(call) for call in give_back], timeout=RPC_TIMEOUT)
+
+
+def sendable(text: str) -> str:
+    """Replaces half characters, such as an emoji that was cut in two, which gRPC refuses to send."""
+    return text.encode("utf-8", "replace").decode()

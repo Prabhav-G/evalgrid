@@ -6,7 +6,7 @@ from decimal import Decimal
 from .errors import PermanentError
 
 # The lookbehind keeps the minus in "5-3" from being read as a sign.
-NUMBER = re.compile(r"(?<!\d)-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+NUMBER = re.compile(r"(?<!\d)-?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)")
 
 
 def exact(output: str, item: dict) -> float:
@@ -23,6 +23,7 @@ def numeric(output: str, item: dict) -> float:
 
 def final_number(text: str) -> Decimal | None:
     """The number after the last "####", or the last number if there isn't one."""
+    text = text.replace("\N{MINUS SIGN}", "-")
     _, marker, marked = text.rpartition("####")
     if marker and (match := NUMBER.search(marked)):
         found = match[0]
