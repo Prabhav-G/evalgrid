@@ -129,7 +129,7 @@ class LifecycleStressTest {
 				else { // the worker crashed, or froze past its lease and then reported late
 					fixtures.expireLease(task.id());
 					if (roll >= 92) {
-						Thread.sleep(random.nextInt(10));
+						waitForNewerAttempt(task);
 						complete(task);
 					}
 				}
@@ -139,6 +139,15 @@ class LifecycleStressTest {
 			}
 		}
 		return null;
+	}
+
+	/** Makes the late report overlap with the attempt that replaced it, when there is one. */
+	private void waitForNewerAttempt(LeasedTask task) {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(50);
+		while (System.nanoTime() < deadline && fixtures
+			.count("tasks where state = 'RUNNING' and id = " + task.id() + " and attempt > " + task.attempt()) == 0) {
+			Thread.onSpinWait();
+		}
 	}
 
 	private CompleteOutcome complete(LeasedTask task) {

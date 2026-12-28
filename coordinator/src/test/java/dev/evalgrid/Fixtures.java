@@ -24,10 +24,10 @@ record Fixtures(JdbcClient jdbc) {
 		return job;
 	}
 
-	/** Makes waiting retries due now, so tests don't sit through the backoff. */
+	/** Moves waiting retries to the front of the queue, so tests don't sit through the backoff. */
 	void skipBackoff() {
 		jdbc.sql("""
-				update tasks set run_after = now() where id in (
+				update tasks set run_after = now() - interval '1 hour' where id in (
 				    select id from tasks where state = 'PENDING' and run_after > now()
 				    for update skip locked
 				)
